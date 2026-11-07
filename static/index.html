@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Dash</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%232a78d6'/><path d='M4 11V5h2.5a3 3 0 010 6z' fill='white'/></svg>">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">◧</span> Agent Dash</div>
+  <nav class="tabs" role="tablist">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="sessions">Sessions</button>
+    <button data-tab="projects">Projects</button>
+    <button data-tab="usage">Models &amp; agents</button>
+  </nav>
+  <div class="meta">
+    <span id="pulse" class="pulse" title="auto-refresh"></span>
+    <span id="updated" class="muted"></span>
+    <button id="theme" class="ghost" title="Toggle theme">◐</button>
+  </div>
+</header>
+
+<main>
+  <section id="tab-overview" class="tab on">
+    <div id="usage-row" class="usage-row"></div>
+    <div id="kpis" class="kpis"></div>
+    <div class="section-head"><h2>Live sessions</h2><span class="muted" id="live-note"></span></div>
+    <div id="live" class="cards"></div>
+    <div class="grid2">
+      <div class="panel"><div class="panel-head"><h3>Usage by model, last 30 days</h3><span class="muted">API-equivalent $ / day</span></div><div id="chart-daily" class="chart"></div><div id="legend-daily" class="legend"></div></div>
+      <div class="panel"><div class="panel-head"><h3>Active hours, last 30 days</h3><span class="muted">time with assistant activity, all sessions merged</span></div><div id="chart-active" class="chart"></div></div>
+    </div>
+    <div class="section-head"><h2>Main projects</h2><a href="#" data-goto="projects" class="muted">all projects →</a></div>
+    <div id="main-projects-strip" class="strip"></div>
+  </section>
+
+  <section id="tab-sessions" class="tab">
+    <div class="filters">
+      <div class="seg" id="sess-range">
+        <button data-v="live" class="on">Live</button><button data-v="24h">24h</button><button data-v="7d">7d</button><button data-v="30d">30d</button><button data-v="all">All</button>
+      </div>
+      <input id="sess-q" type="search" placeholder="Search title, project, prompt…">
+      <label class="chk"><input type="checkbox" id="sess-archived"> show archived</label>
+      <span class="muted" id="sess-count"></span>
+    </div>
+    <div class="table-wrap"><table class="tbl" id="sess-table">
+      <thead><tr>
+        <th data-k="status">Status</th><th data-k="title">Session</th><th data-k="model">Model</th>
+        <th data-k="ctx_pct">Context</th><th data-k="tokens" class="r">Tokens</th><th data-k="total_cost" class="r">API $ est.</th>
+        <th data-k="subagents" class="r">Subagents</th><th data-k="active_h" class="r">Active</th><th data-k="last_ts" class="r">Last active</th><th></th>
+      </tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section id="tab-projects" class="tab">
+    <div class="section-head"><h2>Main projects</h2><span class="muted">ranked by active hours over 30 days; ★ pins a project to the top</span></div>
+    <div id="main-projects" class="pcards"></div>
+    <div class="section-head"><h2>All projects</h2></div>
+    <div class="table-wrap"><table class="tbl" id="proj-table">
+      <thead><tr><th></th><th>Project</th><th>Purpose</th><th class="r">Sessions</th><th class="r">Active 7d</th><th class="r">Active 30d</th><th class="r">$ 30d</th><th>30 days</th><th class="r">Last</th></tr></thead>
+      <tbody></tbody></table></div>
+  </section>
+
+  <section id="tab-usage" class="tab">
+    <div class="filters">
+      <div class="seg" id="use-range"><button data-v="24h">24h</button><button data-v="7d" class="on">7d</button><button data-v="30d">30d</button><button data-v="all">All</button></div>
+      <span class="muted" id="use-note"></span>
+    </div>
+    <div class="grid2">
+      <div class="panel"><div class="panel-head"><h3>Models</h3><span class="muted">main sessions + subagents</span></div><div id="models"></div></div>
+      <div class="panel"><div class="panel-head"><h3>Subagent types</h3><span class="muted">spawns, by agent definition</span></div><div id="agents"></div></div>
+      <div class="panel"><div class="panel-head"><h3>Tools</h3><span class="muted">calls in sessions active in range</span></div><div id="tools"></div></div>
+      <div class="panel"><div class="panel-head"><h3>Skills invoked</h3><span class="muted">Skill tool calls</span></div><div id="skills"></div></div>
+    </div>
+    <p class="fine" id="pricing-note"></p>
+  </section>
+</main>
+
+<aside id="drawer" class="drawer" aria-hidden="true">
+  <div class="drawer-inner">
+    <button class="ghost close" id="drawer-close" aria-label="Close">✕</button>
+    <div id="drawer-body"></div>
+  </div>
+</aside>
+<div id="scrim" class="scrim"></div>
+
+<dialog id="cal-dialog">
+  <form method="dialog" id="cal-form">
+    <h3>Calibrate usage estimate</h3>
+    <p class="muted">Open the usage card in the Claude app (Settings → Usage) and type the percentages it shows right now. The dashboard divides the local usage it can see in each window by that number to estimate your cap. Usage outside this Mac (claude.ai chat, phone, cloud sessions) isn't in local transcripts, so re-calibrate now and then.</p>
+    <label>5-hour limit % <input name="five_hour" type="number" min="0" max="100" step="1"></label>
+    <label>Weekly, all models % <input name="weekly" type="number" min="0" max="100" step="1"></label>
+    <label>Weekly, Fable % <input name="weekly_fable" type="number" min="0" max="100" step="1"></label>
+    <div class="dlg-actions"><button value="cancel" class="ghost">Cancel</button><button id="cal-save" value="save" class="primary">Save</button></div>
+    <p id="cal-msg" class="muted"></p>
+  </form>
+</dialog>
+<div id="toast" class="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>
