@@ -15,6 +15,7 @@
     <button data-tab="sessions">Sessions</button>
     <button data-tab="projects">Projects</button>
     <button data-tab="usage">Models &amp; agents</button>
+    <button data-tab="floor">Lab floor</button>
   </nav>
   <div class="meta">
     <span id="pulse" class="pulse" title="auto-refresh"></span>
@@ -76,6 +77,10 @@
     </div>
     <p class="fine" id="pricing-note"></p>
   </section>
+  <section id="tab-floor" class="tab">
+    <div class="section-head floor-head"><h2>Lab floor</h2><span class="muted" id="floor-caption"></span></div>
+    <div class="panel floor-panel"><div id="floor" class="floor-wrap"></div><div id="floor-legend" class="legend floor-legend"></div></div>
+  </section>
 </main>
 
 <aside id="drawer" class="drawer" aria-hidden="true">
@@ -98,6 +103,7 @@
   </form>
 </dialog>
 <div id="toast" class="toast"></div>
+<script src="/floor.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

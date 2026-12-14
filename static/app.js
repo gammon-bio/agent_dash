@@ -103,6 +103,7 @@ function render() {
   renderSessions();
   renderProjects();
   renderBreakdowns();
+  if (window.renderFloor) window.renderFloor();
 }
 
 function statusPill(s) {
@@ -523,6 +524,7 @@ function setTab(t) {
   $$(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
   $$(".tab").forEach((s) => s.classList.toggle("on", s.id === "tab-" + t));
   if (t === "overview" && STATE) renderDaily();
+  if (window.floorSetActive) window.floorSetActive(t === "floor");
 }
 
 document.addEventListener("click", async (e) => {

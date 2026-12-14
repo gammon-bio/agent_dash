@@ -198,6 +198,7 @@ def build_state(index, cfg):
             toks += tok_total(e)
         main_model = max(models, key=models.get) if models else meta.get("pickedEffortModel")
         row = {
+            "id": os.path.basename(path)[: -len(".jsonl")] if path.endswith(".jsonl") else os.path.basename(path),
             "type": meta.get("agentType") or ("workflow-agent" if meta.get("_workflow") else "unknown"),
             "builtin": meta.get("isBuiltIn"),
             "workflow": meta.get("_workflow"),
@@ -266,6 +267,12 @@ def build_state(index, cfg):
             "active_h": active_seconds([e[0] for e in agg["events"]] + [t for s_ in subs for t in s_["_times"]]) / 3600,
             "subagents": len(subs),
             "subagents_running": sum(1 for s in subs if s["running"]),
+            # running subagents only, oldest first, for the Lab floor tab (capped at 12)
+            "subagents_live": [
+                {"id": s_["id"], "type": s_["type"], "model": s_["model"], "first_ts": s_["first_ts"],
+                 "last_activity": s_["last_activity"]}
+                for s_ in sorted((x for x in subs if x["running"]), key=lambda x: (x["first_ts"] or 0, x["id"]))
+            ][:12],
             "status_detail": pts.get("status_detail"),
             "status_category": pts.get("status_category"),
             "needs_action": pts.get("needs_action") or None,
