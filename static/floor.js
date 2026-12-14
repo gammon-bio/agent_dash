@@ -1258,7 +1258,7 @@
 
   function layoutLabels() {
     layoutDirty = false;
-    if (!LAY || LAY.narrow) { for (const l of labels.values()) { l.g.style.display = "none"; l.lead.style.display = "none"; } return; }
+    if (!LAY || LAY.narrow || labelMode === "hover") { for (const l of labels.values()) { l.g.style.display = "none"; l.lead.style.display = "none"; } return; }
     const W = LAY.W, H = LAY.H;
     const units = [];
     for (const b of bots.values()) if (!b.leaving && b.slot && !b.hiddenFull) units.push(b);
@@ -1357,7 +1357,7 @@
     const o = objOfKey(hoverKey);
     if (!o || o.kind === "more") return;
     const sp = specFor(o, 0);
-    const l = labels.get(hoverKey);
+    const l = labelMode === "hover" ? null : labels.get(hoverKey);
     const a = anchorOf(o, false);
     let x = l && l.placed ? l.cx : a[0] - sp.w / 2, y = l && l.placed ? l.cy : a[1] - 24 - sp.h;
     x = clamp(x, 4, LAY.W - sp.w - 4); y = clamp(y, 4, LAY.H - sp.h - 4);
@@ -1478,6 +1478,25 @@
         <div class="fl-tip-foot">for: ${esc(p ? trunc(p.s.title, 60) : "?")}</div>`);
     }
   }
+
+  // ---------------- label mode: "hover" (default) shows a unit's billboard only while hovered; "always" lays them all out ----------------
+  let labelMode = "hover";
+  try { labelMode = localStorage.getItem("ad.floorLabels") === "always" ? "always" : "hover"; } catch { /* ignore */ }
+  function syncLabelBtn() {
+    const b = document.getElementById("floor-labels");
+    if (!b) return;
+    b.textContent = labelMode === "hover" ? "Labels: on hover" : "Labels: always";
+    b.setAttribute("aria-pressed", labelMode === "always" ? "true" : "false");
+  }
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest || !e.target.closest("#floor-labels")) return;
+    labelMode = labelMode === "hover" ? "always" : "hover";
+    try { localStorage.setItem("ad.floorLabels", labelMode); } catch { /* ignore */ }
+    syncLabelBtn();
+    layoutDirty = true;
+    if (active && src() && stage) frame(performance.now());
+  });
+  syncLabelBtn();
 
   // ---------------- caption, legend, narrow list ----------------
   function renderCaption() {

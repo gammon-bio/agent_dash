@@ -43,3 +43,8 @@
 - Frame time (headless Chrome, 10 sessions + 12 subagents): median 16.7 ms, worst 83.3 ms (one frame, believed to be the per-poll relayout, not profiled). Not measured in a visible window on the real GPU.
 - Not verified: light page theme around the scene, leader lines can still cross when space is tight, touch on a real device, Safari/Firefox, resize mid-walk.
 - Still open from before: many sessions show context at 100% because `context_window_default` (200k) is too small for those models.
+
+## 2026-12-14 -- Lab floor labels on hover
+
+- Caleb found the always-on billboards too crowded. Labels are now hidden by default and a unit's billboard shows only while it is hovered; a "Labels: on hover / always" button in the tab header switches back to the full automatic layout (stored in localStorage `ad.floorLabels`). Room signs, the "!" beacons, OR-n chips and conduits stay visible.
+- Checks (main session, live data at 1440px): 0 labels visible in hover mode, billboard and tip appear on hover, toggle shows all 14 and hides them again, no console errors, `node --check static/floor.js`.

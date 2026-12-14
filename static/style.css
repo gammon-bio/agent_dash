@@ -378,3 +378,6 @@ dialog p { font-size: 12.5px; }
   .floor-panel { padding: 6px; }
   #floor-caption { font-size: 10.5px; }
 }
+
+.floor-head .floor-labels { margin-left: auto; white-space: nowrap; }
+@media (max-width: 899px) { .floor-head .floor-labels { display: none; } }
