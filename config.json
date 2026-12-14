@@ -20,7 +20,8 @@
   "cache_multipliers": {"read": 0.1, "write_5m": 1.25, "write_1h": 2.0},
 
   "context_window_default": 200000,
-  "context_windows": {},
+  "context_windows": {"claude-fable-5-2": 400000, "claude-fable-5-1": 400000},
+  "context_windows_note": "Fallback windows per model, used when ~/.claude/settings.json has no modelSettings.<model>.autoCompactWindow. The fable values are an estimate from transcripts (2026-12-14): sessions ran to 325k without compacting and the latest auto-compaction seen was at 366k, the same ceiling as opus with an explicit 400000.",
 
   "five_hour_block_floor_minutes": 60,
   "weekly_reset": {"weekday": 3, "hour_utc": 6, "_comment": "weekday: Mon=0 ... Sun=6. Thu 06:00 UTC matches the app's usage card on 2026-11-07."},
