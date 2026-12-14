@@ -273,13 +273,17 @@ dialog p { font-size: 12.5px; }
 #floor-caption::before { content: "LIVE"; font-size: 9.5px; font-weight: 700; letter-spacing: .12em; color: #0b1626; background: #3ee8ff; padding: 1px 5px; border-radius: 2px; }
 .floor-panel { padding: 8px; }
 .floor-wrap { position: relative; width: 100%; max-width: 100%; overflow: hidden; border-radius: 6px; background: #05080f; outline: 1px solid rgba(62,232,255,.28); }
-.flx-stage { position: relative; width: 100%; background: #070b16; }
-.flx-stage > img, .flx-stage > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.flx-stage { position: relative; width: 100%; background: #070b16; overflow: hidden; }
+/* the world is taller than the stage: the B1 basement sits below the fold; opening it slides the world up */
+.flx-world { position: absolute; left: 0; top: 0; width: 100%; transform: translateY(0); transition: transform 1s cubic-bezier(.65,0,.35,1); }
+.flx-world.noanim { transition: none; }
+@media (prefers-reduced-motion: reduce) { .flx-world { transition: none; } }
+.flx-world > img, .flx-world > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .flx-bg { pointer-events: none; user-select: none; -webkit-user-drag: none; }
 .flx-amb { pointer-events: none; }
 .flx-dyn { user-select: none; -webkit-user-select: none; will-change: transform; }
 .flx-dyn text { font-family: -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; }
-.flx-stage.lights-off > img { filter: brightness(.45) saturate(.6); }
+.flx-stage.lights-off .flx-bg { filter: brightness(.45) saturate(.6); }
 .flx-stage.lights-off .flx-amb { opacity: .25; }
 /* units */
 .flx-bot { cursor: pointer; }
@@ -291,8 +295,33 @@ dialog p { font-size: 12.5px; }
 .flx-bot text { font-family: -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; pointer-events: none; }
 .floor-wrap.narrow .flx-bot * { vector-effect: none; }
 .flx-more { cursor: default; }
-.flx-more rect { fill: #0a101b; stroke: #ff8fa3; stroke-width: 1; }
-.flx-more text { font: 700 11px -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #ffd0d8; }
+.flx-more { cursor: help; }
+.flx-more rect { fill: #0a101b; stroke: #7fd6ff; stroke-width: 1; }
+.flx-more text { font: 700 11px -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #d8f2ff; }
+.flx-more.need rect { stroke: #ff8fa3; } .flx-more.need text { fill: #ffd0d8; }
+.flx-more.run rect { stroke: #ffb347; } .flx-more.run text { fill: #ffe2b8; }
+/* run bay: elapsed chip above a docked unit */
+.flx-elchip rect { fill: #17120a; stroke: #ffb347; stroke-width: 1; }
+.flx-elchip text { font: 700 9.5px "SF Mono", Menlo, Consolas, monospace; fill: #fff1dd; }
+.flx-bot.run .flx-halo { opacity: .8; }
+/* basement strip (collapsed B1) and pods (open B1) */
+.flx-strip { cursor: pointer; }
+.flx-strip-code { font: 900 10px -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #0b1220; letter-spacing: .06em; }
+.flx-strip-t { font: 800 13px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #d7e3f2; letter-spacing: .04em; }
+.flx-strip-s { font: 500 9.5px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #6f86a3; letter-spacing: .06em; }
+.flx-strip-hint { font: italic 500 9px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #6f86a3; }
+.flx-strip-more { font: 700 10px "SF Mono", Menlo, monospace; fill: #9fb0c8; }
+.flx-strip-btn rect { fill: #0f1a2b; stroke: #58c8ff; stroke-width: 1; }
+.flx-strip-btn text { font: 800 10.5px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; letter-spacing: .12em; fill: #bfe9ff; }
+.flx-strip:hover .flx-strip-btn rect, .flx-strip-btn:focus rect { fill: #16304c; }
+.flx-strip-btn:focus { outline: none; } .flx-strip-btn:focus-visible rect { stroke: #fff; stroke-width: 1.6; }
+.flx-dorm { cursor: pointer; }
+.flx-dorm:hover circle { filter: brightness(1.5); }
+.flx-cell { cursor: pointer; }
+.flx-cell:hover > rect:first-child { stroke: #7fd6ff; }
+.flx-cell.more { cursor: default; }
+.lt-cell { font: 700 11.5px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #dce6f2; }
+.lt-big { font: 800 13px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #fff; }
 /* conduits */
 .flx-cond path { fill: none; stroke-linejoin: round; stroke-linecap: round; }
 .flx-cond .u { stroke: #03060b; stroke-width: 5; opacity: .65; }
@@ -302,7 +331,7 @@ dialog p { font-size: 12.5px; }
 .flx-cond { transition: opacity .35s; }
 /* labels */
 .flx-label { cursor: pointer; }
-.flx-lead line { stroke-width: 1.2; }
+.flx-lead polyline { stroke-width: 1.1; stroke-linejoin: round; }
 .lt-title { font: 600 12.5px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #f2f6fb; }
 .lt-sub { font: 500 10px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #7f8da3; }
 .lt-small { font: 600 11px -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; fill: #e3eaf3; }
@@ -325,6 +354,14 @@ dialog p { font-size: 12.5px; }
   .flx-amb-room.on .flx-holo { animation: flx-holo 3s ease-in-out infinite; }
   .flx-amb-room.on .flx-charge { animation: flx-pulse 3s ease-in-out infinite; }
   .flx-amb-room.on .flx-chase { animation: flx-blink 1.4s steps(1) infinite; }
+  .flx-amb-room.on .flx-pulse.slow { animation-duration: 3.6s; }
+  .flx-amb-room.on .flx-rotor { animation: flx-spin 6s linear infinite; }
+  .flx-amb-room.on .flx-pulse.d0 { animation-delay: -.4s; }
+  .flx-amb-room.on .flx-blink.d0 { animation-duration: 1.5s; }
+  /* docked in the run bay: no bob, slow heavy pulse of the halo */
+  .flx-bot.run .flx-halo { animation: flx-halo-p 3.6s ease-in-out infinite; animation-delay: var(--d, 0s); }
+  .flx-label .flx-pulse { animation: flx-pulse 2.4s ease-in-out infinite; }
+  .flx-label .flx-pulse.fast { animation-duration: 1.1s; }
   /* working: bob, rings rock / spin, halo pulses. idle: no motion. moving: glide (no bob), tilt set by floor.js */
   .flx-bot.busy .flx-bobg, .flx-bot.need .flx-bobg { animation: flx-bob 3.2s ease-in-out infinite; animation-delay: var(--d, 0s); }
   .flx-bot.busy .flx-rock, .flx-bot.need .flx-rock { animation: flx-rock 5s ease-in-out infinite; animation-delay: var(--d, 0s); }
@@ -376,11 +413,21 @@ dialog p { font-size: 12.5px; }
 .flx-zone.on b { color: var(--text-primary); }
 .flx-zone.alert { border-color: color-mix(in srgb, #ff4d6d 55%, var(--border)); }
 .flx-zone.alert em { color: #ff4d6d; }
+.flx-zone.run { border-color: color-mix(in srgb, #ffb347 55%, var(--border)); }
+.flx-zone.run em { color: #d98a1c; }
+.flx-k-run { width: 16px; height: 7px; border-radius: 50%; border: 1.6px dashed #ffb347; display: inline-block; }
 /* narrow screens: scene scaled to fit, no billboards, a list of sessions underneath */
 .flx-list { display: none; }
 .floor-wrap.narrow { overflow: visible; background: transparent; outline: none; }
-.floor-wrap.narrow .flx-stage { border-radius: 6px; overflow: hidden; outline: 1px solid rgba(62,232,255,.28); }
-.floor-wrap.narrow .flx-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.floor-wrap.narrow .flx-stage { display: none; }
+.floor-wrap.narrow .flx-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.flx-sec { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.flx-sec-h { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); padding: 2px 2px; }
+details.flx-sec > summary { cursor: pointer; list-style: revert; }
+.flx-sec.airlock .flx-sec-h { color: #ff4d6d; }
+.flx-sec.runbay .flx-sec-h { color: #d98a1c; }
+.flx-empty-row { font-size: 11.5px; padding: 0 4px; }
+.flx-subrow { font-size: 11px; color: var(--text-muted); padding: 0 8px; overflow-wrap: anywhere; }
 .flx-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; grid-template-areas: "dot tt rm" ". st st" ". sb sb"; column-gap: 8px; row-gap: 1px; text-align: left; width: 100%; min-width: 0;
   padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); font-size: 12.5px; }
 .flx-row .dot { grid-area: dot; width: 9px; height: 9px; border-radius: 50%; align-self: center; }
@@ -390,6 +437,8 @@ dialog p { font-size: 12.5px; }
 .flx-row .sb { grid-area: sb; font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
 .flx-row.need { border-color: color-mix(in srgb, #ff4d6d 55%, var(--border)); }
 .flx-row.need .st { color: #ff4d6d; }
+.flx-row.run { border-color: color-mix(in srgb, #ffb347 55%, var(--border)); }
+.flx-row.run .st { color: #d98a1c; }
 .tip .fl-tip-doing { margin-top: 5px; max-width: 300px; color: var(--text-secondary); font-size: 11.5px; overflow-wrap: anywhere; font-family: var(--mono); }
 .tip .fl-tip-foot { margin-top: 4px; color: var(--text-muted); font-size: 11px; }
 @media (max-width: 640px) {
