@@ -1,5 +1,5 @@
 /* Agent Dash -- "Lab floor" tab, isometric station edition.
-   Every open session is a robot in a 2.5D research station; it walks (along corridors, through doors)
+   Every open session is a luminous core (form = model family) in a 2.5D research station; it walks (along corridors, through doors)
    to the room matching what it is doing right now (from /api/state, polled by app.js). Running
    subagents are smaller units in their own rooms, linked to their orchestrator by floor conduits; a
    BRIEF packet travels the conduit on spawn and a REPORT packet on finish, fired only on real changes
@@ -40,9 +40,12 @@
   const SLEEPY_S = 600;
   const NARROW_PX = 900;
   // the scene is always dark, so it uses the dark-theme family colours directly
-  const MODEL = { opus: "#3987e5", sonnet: "#d95926", fable: "#199e70", haiku: "#c98500", other: "#d55181", generic: "#8fa0b8" };
+  // Floor-only family table (app.js famOf/analytics.py are untouched): adds "gpt" (GPT / Codex) and a grey "unknown".
+  const MODEL = { fable: "#199e70", opus: "#3987e5", sonnet: "#d95926", haiku: "#c98500", gpt: "#a77bff", unknown: "#8a97ab" };
+  const FAMS = ["fable", "opus", "sonnet", "haiku", "gpt", "unknown"];
   const NEED = "#ff4d6d", IDLE = "#7d8aa0", ACCENT = "#58c8ff";
-  const OR_COLS = ["#3ee8ff", "#c77dff", "#9be15d", "#ff7ab6", "#7aa2ff", "#5eead4"];
+  // orchestrator colours (badge, OR-n chip, conduit). Gold replaces the old #c77dff, which read as the gpt violet.
+  const OR_COLS = ["#3ee8ff", "#ffd166", "#9be15d", "#ff7ab6", "#7aa2ff", "#5eead4"];
   const F_SANS = '-apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif';
   const F_MONO = '"SF Mono", Menlo, Consolas, monospace';
 
@@ -72,13 +75,23 @@
   const projName = (p) => (p || "").split("/").filter(Boolean).pop() || "";
   const ctxShow = (p) => (p == null ? null : Math.round(clamp(p, 0, 100)));
   const gaugeCol = (p) => (p >= 85 ? "#ff5d73" : p >= 65 ? "#ffb347" : "#5fe0b0");
-  const famCol = (model, generic) => (generic ? MODEL.generic : MODEL[famOf(model)] || MODEL.other);
+  // model family as drawn on the floor; a subagent whose type starts with "codex" is gpt whatever its relay model is
+  function famKey(model, type) {
+    if (type && /^codex/i.test(String(type))) return "gpt";
+    const m = String(model || "").toLowerCase();
+    for (const f of ["fable", "opus", "sonnet", "haiku"]) if (m.includes(f)) return f;
+    if (m.includes("gpt") || m.includes("codex") || /^o\d/.test(m)) return "gpt";
+    return "unknown";
+  }
+  const famCol = (model, generic, type) => (generic ? MODEL.unknown : MODEL[famKey(model, type)]);
   const idleText = (s) => (s.last_ts ? "idle " + String(ago(s.last_ts)).replace(/ ago$/, "") : "idle");
 
   function hex2rgb(h) { h = h.replace("#", ""); return [0, 2, 4].map((i) => parseInt(h.substr(i, 2), 16)); }
   function rgb2hex(r) { return "#" + r.map((v) => clamp(Math.round(v), 0, 255).toString(16).padStart(2, "0")).join(""); }
   function shade(h, f) { const r = hex2rgb(h); return f >= 1 ? rgb2hex(r.map((v) => v + (255 - v) * (f - 1))) : rgb2hex(r.map((v) => v * f)); }
   function rgba(h, a) { const r = hex2rgb(h); return `rgba(${r[0]},${r[1]},${r[2]},${a})`; }
+  function mix(a, b, t) { const x = hex2rgb(a), y = hex2rgb(b); return rgb2hex(x.map((v, i) => v + (y[i] - v) * t)); }
+  const dimCol = (c) => mix(c, "#3a4456", 0.45);
 
   function el(tag, attrs, parent) {
     const n = document.createElementNS(SVGNS, tag);
@@ -690,7 +703,7 @@
       bgImg.className = "flx-bg"; bgImg.alt = ""; bgImg.decoding = "async"; bgImg.draggable = false;
       ambSvg = document.createElementNS(SVGNS, "svg"); ambSvg.setAttribute("class", "flx-amb"); ambSvg.setAttribute("aria-hidden", "true");
       dyn = document.createElementNS(SVGNS, "svg"); dyn.setAttribute("class", "flx-dyn"); dyn.setAttribute("role", "img");
-      dyn.setAttribute("aria-label", "Lab floor: live sessions as robots in an isometric station");
+      dyn.setAttribute("aria-label", "Lab floor: live sessions as floating luminous cores in an isometric station");
       dyn.addEventListener("pointermove", onHover);
       dyn.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") onHover(e); });
       dyn.addEventListener("pointerleave", () => { setHover(null); hideTip(); });
@@ -723,9 +736,17 @@
     dyn.innerHTML = "";
     const d = el("defs", {}, dyn);
     {
-      const g = el("linearGradient", { id: "flxBody", x1: 0, x2: 1, y1: 0, y2: 0 }, d); [[0, "#5d6a7d"], [0.3, "#e8eef6"], [0.55, "#b7c3d3"], [1, "#3b4556"]].forEach(([o, c]) => el("stop", { offset: o, "stop-color": c }, g));
-      const h = el("linearGradient", { id: "flxHead", x1: 0, x2: 1, y1: 0, y2: 1 }, d); [[0, "#f4f8fc"], [0.6, "#aebbcc"], [1, "#4a5568"]].forEach(([o, c]) => el("stop", { offset: o, "stop-color": c }, h));
-      const i = el("linearGradient", { id: "flxIdle", x1: 0, x2: 1, y1: 0, y2: 0 }, d); [[0, "#3a4250"], [0.3, "#8b95a5"], [0.55, "#6c7686"], [1, "#262d38"]].forEach(([o, c]) => el("stop", { offset: o, "stop-color": c }, i));
+      // luminous-core gradients: one set per family and state, shared by every unit
+      const stops = (g, list) => list.forEach(([o, c, a]) => el("stop", { offset: o, "stop-color": c, "stop-opacity": a == null ? 1 : a }, g));
+      for (const f of FAMS) for (const k of ["busy", "idle"]) {
+        const c = k === "idle" ? dimCol(MODEL[f]) : MODEL[f], ga = k === "idle" ? 0.3 : 0.6;
+        stops(el("radialGradient", { id: `flxGlow-${f}-${k}` }, d), [[0, c, ga], [0.45, c, ga * 0.32], [1, c, 0]]);
+        stops(el("radialGradient", { id: `flxCore-${f}-${k}`, cx: 0.38, cy: 0.34, r: 0.72 }, d), [[0, "#ffffff", k === "idle" ? 0.6 : 1], [0.22, shade(c, 1.65)], [0.62, c], [1, shade(c, 0.35)]]);
+        if (f === "haiku") stops(el("linearGradient", { id: `flxTail-${f}-${k}`, x1: 0, x2: 1, y1: 1, y2: 0 }, d), [[0, shade(c, 1.45), 0.95], [0.55, c, 0.55], [1, c, 0]]);
+      }
+      stops(el("radialGradient", { id: "flxNeedGlow" }, d), [[0, NEED, 0.75], [0.5, NEED, 0.22], [1, NEED, 0]]);
+      stops(el("linearGradient", { id: "flxPillar", x1: 0, x2: 0, y1: 0, y2: 1 }, d), [[0, NEED, 0], [0.6, NEED, 0.22], [1, NEED, 0.5]]);
+      stops(el("radialGradient", { id: "flxSpec" }, d), [[0, "#ffffff", 0.9], [1, "#ffffff", 0]]);
       const sh = el("radialGradient", { id: "flxShadow" }, d); el("stop", { offset: 0, "stop-color": "#000", "stop-opacity": 0.6 }, sh); el("stop", { offset: 1, "stop-color": "#000", "stop-opacity": 0 }, sh);
       const lb = el("linearGradient", { id: "flxLbl", x1: 0, x2: 0, y1: 0, y2: 1 }, d); el("stop", { offset: 0, "stop-color": "#111a2a", "stop-opacity": 0.95 }, lb); el("stop", { offset: 1, "stop-color": "#0a101b", "stop-opacity": 0.95 }, lb);
       const cols = Object.assign({}, MODEL, { need: NEED, idle: IDLE, brief: "#9ff7d6", report: "#ffe28a" });
@@ -749,91 +770,193 @@
     return true;
   }
 
-  // ---------------- bot drawing ----------------
-  function buildBot(mini) {
-    const g = el("g", { class: "flx-bot" + (mini ? " mini" : "") });
-    const sc = el("g", {}, g); // scale wrapper
-    el("ellipse", { class: "flx-shadow", cx: 3, cy: 1, rx: 15, ry: 6, fill: "url(#flxShadow)" }, sc);
-    const glow = el("ellipse", { cx: 0, cy: 0, rx: 28, ry: 12 }, sc);
-    const ring = el("ellipse", { class: "flx-ring", cx: 0, cy: 0, rx: 17, ry: 7.5, "stroke-width": 1.6 }, sc);
-    const ack = el("ellipse", { class: "flx-ack", cx: 0, cy: -20, rx: 0, ry: 0 }, sc);
-    const bob = el("g", { class: "flx-bobg" }, sc);
-    el("ellipse", { class: "flx-thr", cx: 0, cy: -5, rx: 6, ry: 2.4 }, bob);
-    el("path", { d: "M-8 -8 L-6 -4 L6 -4 L8 -8 Z", fill: "#2b3443" }, bob);
-    const body = el("path", { d: "M-10 -8 L-10 -24 Q-10 -30 -4 -30 L4 -30 Q10 -30 10 -24 L10 -8 Q0 -3 -10 -8 Z", stroke: "#1b2230", "stroke-width": 0.8 }, bob);
-    const band = el("path", { d: "M-10 -18 Q0 -15 10 -18 L10 -14 Q0 -11 -10 -14 Z" }, bob);
-    const core = el("circle", { cx: -2, cy: -22, r: 2 }, bob);
-    const armL = el("rect", { x: -14, y: -26, width: 4, height: 13, rx: 2 }, bob);
-    const armR = el("rect", { x: 10, y: -26, width: 4, height: 13, rx: 2 }, bob);
-    el("rect", { x: -3, y: -33, width: 6, height: 4, fill: "#2b3443" }, bob);
-    const head = el("rect", { x: -11, y: -47, width: 22, height: 15, rx: 5, stroke: "#1b2230", "stroke-width": 0.8 }, bob);
-    el("rect", { x: -8.5, y: -42.5, width: 17, height: 5.5, rx: 2.7, fill: "#081018" }, bob);
-    const visGlow = el("rect", { x: -9.5, y: -43.5, width: 19, height: 7.5, rx: 3.5, opacity: 0.35 }, bob);
-    const visor = el("rect", { x: -7.5, y: -41.5, width: 15, height: 3.5, rx: 1.7 }, bob);
-    el("line", { x1: -5.5, y1: -40.8, x2: 1, y2: -40.8, stroke: "#fff", "stroke-width": 0.8, opacity: 0.55 }, bob);
-    el("line", { x1: 5, y1: -47, x2: 7, y2: -54, stroke: "#9aa7b8", "stroke-width": 1.2 }, bob);
-    const bulb = el("circle", { cx: 7, cy: -54.5, r: 2 }, bob);
-    const v = { g, sc, glow, ring, ack, bob, body, band, core, armL, armR, head, visor, visGlow, bulb };
-    if (!mini) {
-      v.beacon = el("g", { class: "flx-beacon" }, sc);
-      el("circle", { cx: 0, cy: -67, r: 13, fill: "url(#flxG-need)" }, v.beacon);
-      el("path", { d: "M0 -75 L7 -67 L0 -59 L-7 -67 Z", fill: NEED, stroke: "#ffd0d8", "stroke-width": 1 }, v.beacon);
-      txt(v.beacon, 0, -63.5, "!", { "font-size": 10, "font-weight": 900, fill: "#fff", "text-anchor": "middle" });
-      v.zz = el("g", { class: "flx-zz" }, sc);
-      txt(v.zz, 12, -49, "z", { "font-size": 8, "font-weight": 700, fill: "#8fa0b8" });
-      txt(v.zz, 17, -55, "z", { "font-size": 6, "font-weight": 700, fill: "#8fa0b8" });
-      v.badge = el("g", { class: "flx-badge" }, bob);
-      // orchestrator count chip sits on the torso so it never pokes into a neighbour's space
-      v.badgeBg = el("rect", { x: -8.5, y: -25.5, width: 17, height: 10, rx: 3, stroke: "#04120c", "stroke-width": 0.8 }, v.badge);
-      v.badgeT = txt(v.badge, 0, -17.8, "", { "font-size": 7.5, "font-weight": 800, fill: "#04120c", "text-anchor": "middle" });
-    }
-    el("rect", { class: "flx-hit", x: -16, y: -58, width: 32, height: 64, rx: 6 }, sc);
-    return v;
+  // ---------------- unit drawing: luminous cores ----------------
+  // Each agent is a floating core of light held by rings; the FORM says the family (fable armillary + crown,
+  // opus glass bubble + heavy band, sonnet wide flat rings + moon, haiku small comet + tight ring, gpt cube in a
+  // square cage on a square pad, unknown grey sphere + dashed ring + "?"). Local units: floor contact at (0,0),
+  // up is -y; the whole unit is scaled by o.k. Ring strokes use non-scaling strokes (screen px) so they never
+  // thin to hairlines at true size; rings are split into back/front halves so the core sits inside them.
+  // Animation is CSS transform/opacity only; gradients are shared per family+state (flxGlow/flxCore/flxTail).
+  const DIMS = {
+    fable: { hw: 20, top: -51, cy: -27 },
+    opus: { hw: 19, top: -43, cy: -26 },
+    sonnet: { hw: 24, top: -44, cy: -24 },
+    haiku: { hw: 17, top: -45, cy: -23 },
+    gpt: { hw: 18, top: -44, cy: -25 },
+    unknown: { hw: 15, top: -36, cy: -22 },
+  };
+  const IDLE_LIFT = 5; // idle units sink this far (local units)
+  const n2 = (v) => (Math.round(v * 100) / 100).toString();
+  const NSS = 'vector-effect="non-scaling-stroke"';
+  function kit(f, idle) {
+    const col = idle ? dimCol(MODEL[f]) : MODEL[f], k = idle ? "idle" : "busy";
+    return { col, light: shade(col, 1.55), lighter: shade(col, 1.8), dark: shade(col, 0.45), glow: `url(#flxGlow-${f}-${k})`, core: `url(#flxCore-${f}-${k})`, tail: `url(#flxTail-${f}-${k})` };
   }
-  function paintBot(o, col, state, orCol, nSub) {
-    const v = o.v, idle = state === "idle", need = state === "need";
-    const key = col + state + (orCol || "") + nSub;
+  const frontArc = (rx, ry) => `M${-rx} 0 A${rx} ${ry} 0 0 0 ${rx} 0`;
+  const backArc = (rx, ry) => `M${-rx} 0 A${rx} ${ry} 0 0 1 ${rx} 0`;
+  // one orbit ring: back half (dimmer) drawn before the core, front half after
+  function ring(rx, ry, rot, cy, col, sw, op, extra) {
+    op = op == null ? 1 : op; extra = extra || "";
+    const t = `transform="translate(0 ${cy}) rotate(${rot})"`;
+    return {
+      back: `<path ${t} d="${backArc(rx, ry)}" fill="none" stroke="${col}" stroke-width="${sw}" opacity="${n2(op * 0.5)}" ${NSS} ${extra}/>`,
+      front: `<path ${t} d="${frontArc(rx, ry)}" fill="none" stroke="${col}" stroke-width="${sw}" opacity="${n2(op)}" stroke-linecap="round" ${NSS} ${extra}/>`,
+    };
+  }
+  // wrap content so a CSS rotation pivots on the core (the CSS transform origin is the local origin)
+  const pivot = (cy, cls, inner) => `<g transform="translate(0 ${cy})"><g class="${cls}"><g transform="translate(0 ${-cy})">${inner}</g></g></g>`;
+  function sphere(cy, r, c, idle, mini, haloR) {
+    return `<circle class="flx-halo" cx="0" cy="${cy}" r="${n2(haloR || r * 2.6)}" fill="${c.glow}"/>` +
+      `<circle cx="0" cy="${cy}" r="${r}" fill="${c.core}" stroke="${c.lighter}" stroke-width="1" stroke-opacity="${idle ? 0.75 : 0.35}" ${NSS}/>` +
+      (mini ? "" : `<ellipse cx="${n2(-r * 0.35)}" cy="${n2(cy - r * 0.42)}" rx="${n2(r * 0.4)}" ry="${n2(r * 0.25)}" fill="url(#flxSpec)" opacity="${idle ? 0.45 : 0.8}"/>`);
+  }
+  // isometric cube centred on (0,cy), half-size a: wire cage or solid
+  function isoCube(cy, a, c, sw, solid, mini) {
+    const P3 = (x, y, z) => [(x - y) * 0.866, cy + (x + y) * 0.5 - z];
+    const V = [];
+    for (const z of [-a, a]) for (const y of [-a, a]) for (const x of [-a, a]) V.push(P3(x, y, z));
+    const pp = (ids) => ids.map((i) => n2(V[i][0]) + "," + n2(V[i][1])).join(" ");
+    if (solid) {
+      const f = (ids, fill) => `<polygon points="${pp(ids)}" fill="${fill}" stroke="${c.lighter}" stroke-width="1" stroke-linejoin="round" ${NSS}/>`;
+      return f([4, 5, 7, 6], c.light) + f([2, 3, 7, 6], c.col) + f([1, 3, 7, 5], c.dark);
+    }
+    const E = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+    let s = "";
+    for (const [i, j] of E) {
+      const h = i === 0 || j === 0; // edges meeting the hidden back vertex
+      if (h && mini) continue;
+      s += `<line x1="${n2(V[i][0])}" y1="${n2(V[i][1])}" x2="${n2(V[j][0])}" y2="${n2(V[j][1])}" stroke="${c.light}" stroke-width="${h ? 1 : sw}" opacity="${h ? 0.35 : 0.95}" ${h ? 'stroke-dasharray="2 2"' : ""} stroke-linecap="square" ${NSS}/>`;
+    }
+    if (!mini) V.forEach((p, i) => { if (i) s += `<rect x="${n2(p[0] - 1.4)}" y="${n2(p[1] - 1.4)}" width="2.8" height="2.8" fill="${c.lighter}"/>`; });
+    return s;
+  }
+  // family bodies (everything that floats). Returns markup; state and mini are baked in, so a unit is rebuilt
+  // when its family or state changes (at most once per poll).
+  const BODY = {
+    fable(c, idle, mini) {
+      const cy = DIMS.fable.cy, r = 7.5;
+      const R = [ring(19, 5, 0, cy, c.light, mini ? 1.6 : 2), ring(17, 5.5, 58, cy, shade(c.col, 1.15), mini ? 1.5 : 1.8), ring(17, 5.5, -58, cy, shade(c.col, 1.15), mini ? 1.5 : 1.8)];
+      const crown = `<g transform="translate(0 -45.5)"><g class="flx-bob2"><circle r="7.5" fill="${c.glow}"/>
+        <path d="${backArc(9, 2.8)}" fill="none" stroke="${c.light}" stroke-width="1.5" opacity=".55" ${NSS}/>
+        <path d="${frontArc(9, 2.8)}" fill="none" stroke="${c.lighter}" stroke-width="${mini ? 1.6 : 2}" stroke-linecap="round" ${NSS}/>
+        ${mini ? "" : [[-6.4, 2], [6.4, 2], [0, -2.8]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="1.7" fill="#f4fffb"/>`).join("")}</g></g>`;
+      const tether = mini ? "" : `<line x1="0" y1="${cy - r}" x2="0" y2="-43" stroke="${c.light}" stroke-width="1.2" stroke-dasharray="2 2" opacity=".7" ${NSS}/>`;
+      return tether + pivot(cy, "flx-rock", R.map((x) => x.back).join("")) + sphere(cy, r, c, idle, mini) + pivot(cy, "flx-rock", R.map((x) => x.front).join("")) + crown;
+    },
+    opus(c, idle, mini) {
+      const cy = DIMS.opus.cy, Rb = 15;
+      const band = ring(18.5, 4.8, -6, cy, c.col, mini ? 3 : 3.6), inner = ring(10, 3.4, 28, cy, c.light, 1.4);
+      return `<circle class="flx-halo" cx="0" cy="${cy}" r="23" fill="${c.glow}"/>` + band.back +
+        `<circle cx="0" cy="${cy}" r="${Rb}" fill="${c.col}" fill-opacity="${idle ? 0.12 : 0.18}" stroke="${c.light}" stroke-opacity=".75" stroke-width="${mini ? 1.4 : 1.6}" ${NSS}/>` +
+        (mini ? "" : pivot(cy, "flx-spin", inner.back + inner.front)) +
+        sphere(cy, 6, c, idle, mini, 9) + band.front +
+        (mini ? "" : `<path d="M${n2(-Rb * 0.72)} ${n2(cy - Rb * 0.5)} A${Rb} ${Rb} 0 0 1 ${n2(-Rb * 0.05)} ${n2(cy - Rb * 0.98)}" fill="none" stroke="#fff" stroke-width="1.6" opacity="${idle ? 0.25 : 0.5}" stroke-linecap="round" ${NSS}/>`);
+    },
+    sonnet(c, idle, mini) {
+      const cy = DIMS.sonnet.cy;
+      const r1 = ring(23, 5, -8, cy, c.col, mini ? 3 : 3.6), r2 = ring(17.5, 3.8, -8, cy, c.light, 1.4);
+      const rb = mini ? r1.back : r1.back + r2.back, rf = mini ? r1.front : r1.front + r2.front;
+      return pivot(cy, "flx-rock-s", rb) + sphere(cy, 7, c, idle, mini) + pivot(cy, "flx-rock-s", rf) +
+        `<g transform="translate(16 ${cy - 15})"><g class="flx-bob2"><circle r="6" fill="${c.glow}"/><circle r="2.8" fill="${c.core}" stroke="${c.lighter}" stroke-width="1" stroke-opacity=".6" ${NSS}/></g></g>`;
+    },
+    haiku(c, idle, mini) {
+      const cy = DIMS.haiku.cy, rg = ring(9.5, 2.8, -22, cy, c.light, mini ? 1.6 : 1.8);
+      const tail = `<path d="M-5 ${cy + 2} C-6 ${cy - 8} 3 ${cy - 15} 15 ${cy - 21} C9 ${cy - 12} 8 ${cy - 4} 5 ${cy + 3} Z" fill="${c.tail}" stroke="${c.light}" stroke-opacity="${idle ? 0.45 : 0.6}" stroke-width="1" ${NSS}/>`;
+      return tail + pivot(cy, "flx-rock", rg.back) + sphere(cy, 5.5, c, idle, mini) + pivot(cy, "flx-rock", rg.front);
+    },
+    gpt(c, idle, mini) {
+      const cy = DIMS.gpt.cy;
+      return `<polygon class="flx-halo" points="0,${cy - 19} 19,${cy} 0,${cy + 19} -19,${cy}" fill="${c.glow}"/>` +
+        isoCube(cy, 8.5, c, mini ? 1.5 : 1.6, false, mini) + pivot(cy, "flx-rock2", isoCube(cy, 4.6, c, 1, true, mini));
+    },
+    unknown(c, idle, mini) {
+      const cy = DIMS.unknown.cy, rg = ring(13, 3.6, 0, cy, c.light, 1.5, 0.95, 'stroke-dasharray="3 2.5"');
+      return rg.back + sphere(cy, 7.5, c, idle, mini) + rg.front +
+        `<text x="0" y="${cy + 3.3}" font-size="9.5" font-weight="800" fill="#1b2230" text-anchor="middle">?</text>`;
+    },
+  };
+  // floor footprint: gpt stands on a square (diamond) pad, the orb families on a round one
+  function floorShape(f, rx, attrs) {
+    if (f === "gpt") { const w = rx * 1.12, h = w * 0.5; return `<polygon points="${n2(-w)},0 0,${n2(-h)} ${n2(w)},0 0,${n2(h)}" ${attrs}/>`; }
+    return `<ellipse cx="0" cy="0" rx="${rx}" ry="${n2(rx * 0.5)}" ${attrs}/>`;
+  }
+  // markup for a whole unit (inside the scale group)
+  function unitMarkup(f, state, mini) {
+    const d = DIMS[f], idle = state === "idle", need = state === "need", c = kit(f, idle);
+    const fr = mini ? 13 : 15; // floor ring radius
+    let s = `<ellipse cx="2" cy="1" rx="${n2(d.hw * 0.8)}" ry="${n2(d.hw * 0.34)}" fill="url(#flxShadow)"/>`;
+    if (need) s += `<g class="flx-needglow">${floorShape(f, d.hw * 1.9, 'fill="url(#flxNeedGlow)"')}</g>`;
+    else s += floorShape(f, d.hw * 1.35, `fill="${c.glow}" opacity="${idle ? 0.6 : 1}"`);
+    const rc = need ? NEED : idle ? shade(IDLE, 1.1) : c.col;
+    s += floorShape(f, fr, `class="flx-ring" fill="${rgba(rc, idle ? 0.06 : 0.14)}" stroke="${rc}" stroke-width="${need ? 2.4 : 1.6}" opacity="${idle ? 0.7 : 1}" ${NSS}`);
+    if (need) s += `<g class="flx-ripple">${floorShape(f, fr, `fill="none" stroke="${NEED}" stroke-width="2" ${NSS}`)}</g>`;
+    if (!mini) s += floorShape(f, fr, 'class="flx-ctx" fill="none" stroke-width="2.6" pathLength="100" stroke-linecap="round" style="display:none"');
+    s += `<ellipse class="flx-ack" cx="0" cy="${d.cy}" rx="0" ry="0"/>`;
+    s += `<g class="flx-lift" transform="translate(0 ${idle ? IDLE_LIFT : 0})"><g class="flx-tilt"><g class="flx-bobg">${BODY[f](c, idle, mini)}</g></g></g>`;
+    if (need) {
+      const y = d.top - 14;
+      s += `<rect x="-6" y="${y}" width="12" height="${-y}" fill="url(#flxPillar)" opacity=".6"/>` +
+        `<g transform="translate(0 ${y})"><g class="flx-beacon"><circle r="13" fill="url(#flxNeedGlow)"/>` +
+        `<path d="M0 -8 L7 0 L0 8 L-7 0 Z" fill="${NEED}" stroke="#ffd0d8" stroke-width="1.2" ${NSS}/>` +
+        `<text y="3.6" font-size="10" font-weight="900" fill="#fff" text-anchor="middle">!</text></g></g>`;
+    }
+    if (idle && !mini) s += `<g transform="translate(${n2(d.hw * 0.6)} ${d.top + 10})"><g class="flx-zz"><text x="0" y="0" font-size="8" font-weight="700" fill="#8fa0b8">z</text><text x="5" y="-6" font-size="6" font-weight="700" fill="#8fa0b8">z</text></g></g>`;
+    if (!mini) s += `<g class="flx-badge" style="display:none" transform="translate(${d.hw - 6} ${d.cy - 17})"><rect x="0" y="-8" width="17" height="10" rx="3" stroke="#04120c" stroke-width=".8"/><text x="8.5" y="-0.3" font-size="7.5" font-weight="800" fill="#04120c" text-anchor="middle"></text></g>`;
+    s += `<rect class="flx-hit" x="${-d.hw}" y="${d.top - (need ? 22 : 4)}" width="${2 * d.hw}" height="${-d.top + (need ? 30 : 12)}" rx="6"/>`;
+    return s;
+  }
+  // (re)build the inside of a unit's group for its family + state; the outer group keeps position and dataset
+  function buildUnit(o, fam, state) {
+    const mini = o.kind === "sub";
+    const sc = el("g", {});
+    sc.innerHTML = unitMarkup(fam, state, mini);
+    if (o.v && o.v.sc) o.v.sc.replaceWith(sc); else o.g.appendChild(sc);
+    const q = (s) => sc.querySelector(s);
+    o.v = { sc, ack: q(".flx-ack"), ctx: q(".flx-ctx"), badge: q(".flx-badge"), tilt: q(".flx-tilt") };
+    if (o.v.badge) { o.v.badgeBg = o.v.badge.querySelector("rect"); o.v.badgeT = o.v.badge.querySelector("text"); }
+    o.fam = fam; o.dims = DIMS[fam]; o.vkey = fam + "|" + state;
+    o.g.classList.toggle("busy", state === "busy"); o.g.classList.toggle("idle", state === "idle"); o.g.classList.toggle("need", state === "need");
+    o.g.dataset.fam = fam;
+    o._paint = null; o._sc = null; o._tiltSet = null; o.dirty = true;
+  }
+  function paintUnit(o, fam, state, orCol, nSub, ctx) {
+    if (o.vkey !== fam + "|" + state) buildUnit(o, fam, state);
+    const key = (orCol || "") + "|" + nSub + "|" + (ctx == null ? "" : ctx);
     if (o._paint === key) return;
     o._paint = key;
-    const rc = need ? NEED : idle ? IDLE : col;
-    const fk = need ? "need" : idle ? "idle" : Object.keys(MODEL).find((k) => MODEL[k] === col) || "other";
-    v.glow.setAttribute("fill", idle ? "none" : `url(#flxG-${fk})`);
-    v.ring.setAttribute("stroke", rc); v.ring.setAttribute("fill", rgba(rc, idle ? 0.05 : 0.14)); v.ring.setAttribute("opacity", idle ? 0.55 : 1);
-    v.body.setAttribute("fill", idle ? "url(#flxIdle)" : "url(#flxBody)");
-    v.head.setAttribute("fill", idle ? "url(#flxIdle)" : "url(#flxHead)");
-    v.band.setAttribute("fill", col); v.band.setAttribute("opacity", idle ? 0.45 : 1);
-    v.core.setAttribute("fill", idle ? "#5a6577" : col);
-    v.armL.setAttribute("fill", idle ? "#4a5466" : "#8a98ab"); v.armR.setAttribute("fill", idle ? "#323a47" : "#5b687b");
-    v.visor.setAttribute("fill", col); v.visor.setAttribute("opacity", idle ? 0.35 : 1);
-    v.visGlow.setAttribute("fill", col); v.visGlow.setAttribute("opacity", idle ? 0 : 0.35);
-    v.bulb.setAttribute("fill", need ? NEED : idle ? "#556" : col);
-    o.g.classList.toggle("busy", state === "busy"); o.g.classList.toggle("idle", idle); o.g.classList.toggle("need", need);
-    if (v.beacon) v.beacon.style.display = need ? "" : "none";
-    if (v.zz) v.zz.style.display = idle ? "" : "none";
+    const v = o.v;
+    if (v.ctx) {
+      if (ctx == null) v.ctx.style.display = "none";
+      else { v.ctx.style.display = ""; v.ctx.setAttribute("stroke", gaugeCol(ctx)); v.ctx.setAttribute("stroke-dasharray", `${Math.max(1, ctx)} 100`); }
+    }
     if (v.badge) {
       v.badge.style.display = orCol && nSub ? "" : "none";
       if (orCol) { v.badgeBg.setAttribute("fill", orCol); v.badgeT.textContent = "x" + nSub; }
     }
   }
-
+  // the hover/top of a unit above its floor point, in local units (labels anchor here; beacon adds space)
+  const unitTop = (o) => -((o.dims || DIMS.unknown).top) + (o.kind === "main" && stateOf(o.s) === "need" ? 20 : 4);
   // ---------------- sync with /api/state ----------------
   function openSessions() { const st = src(); return ((st && st.sessions) || []).filter((s) => s.status !== "closed" && !s.archived); }
   function stateOf(s) { return s.needs_action ? "need" : s.status === "busy" ? "busy" : "idle"; }
+  const subFam = (m) => (m.generic ? "unknown" : famKey(m.info && m.info.model, m.info && m.info.type));
 
   function newBot(s, idx) {
-    const v = buildBot(false);
-    const b = { kind: "main", id: s.id, key: "s:" + s.id, s, v, g: v.g, wx: OUTSIDE[0], wy: OUTSIDE[1], path: null, station: null, slot: null, k: LAY.k0, leaving: false, ackUntil: 0, opacity: 1, enterDelay: synced ? 0 : idx * 120, entering: true, dirty: true };
+    const g = el("g", { class: "flx-bot" });
+    const b = { kind: "main", id: s.id, key: "s:" + s.id, s, v: null, g, wx: OUTSIDE[0], wy: OUTSIDE[1], path: null, station: null, slot: null, k: LAY.k0, leaving: false, ackUntil: 0, opacity: 1, enterDelay: synced ? 0 : idx * 120, entering: true, dirty: true, tilt: 0 };
     b.g.dataset.detail = s.id; b.g.dataset.key = b.key;
-    b.g.querySelector(".flx-bobg").style.animationDelay = (-Math.random() * 3).toFixed(2) + "s";
+    b.g.style.setProperty("--d", (-Math.random() * 3).toFixed(2) + "s");
+    buildUnit(b, famKey(s.model), stateOf(s));
     layers.bots.appendChild(b.g);
     if (!animOK()) b.entering = false;
     return b;
   }
   function newMini(key, parent, info, generic) {
-    const v = buildBot(true);
-    const m = { kind: "sub", key, id: key, parentId: parent.id, info, generic, v, g: v.g, wx: parent.wx, wy: parent.wy, path: null, station: null, slot: null, k: LAY.k0 * 0.72, phase: "work", t0: performance.now(), scale: 1, opacity: 1, gone: false, cond: null, dirty: true, placed: false };
+    const g = el("g", { class: "flx-bot mini" });
+    const m = { kind: "sub", key, id: key, parentId: parent.id, info, generic, v: null, g, wx: parent.wx, wy: parent.wy, path: null, station: null, slot: null, k: LAY.k0 * SUB_K, phase: "work", t0: performance.now(), scale: 1, opacity: 1, gone: false, cond: null, dirty: true, placed: false, tilt: 0 };
     m.g.dataset.detail = parent.id; m.g.dataset.key = "m:" + key;
-    m.g.querySelector(".flx-bobg").style.animationDelay = (-Math.random() * 3).toFixed(2) + "s";
+    m.g.style.setProperty("--d", (-Math.random() * 3).toFixed(2) + "s");
+    buildUnit(m, subFam(m), "busy");
     layers.bots.appendChild(m.g);
     return m;
   }
@@ -860,9 +983,9 @@
     for (const b of bots.values()) {
       const n = orNum.get(b.id) || 0;
       const nSub = [...minis.values()].filter((m) => m.parentId === b.id && !m.gone).length || (b.s.subagents_running || 0);
-      paintBot(b, famCol(b.s.model), stateOf(b.s), n ? OR_COLS[(n - 1) % OR_COLS.length] : null, n ? nSub : 0);
+      paintUnit(b, famKey(b.s.model), stateOf(b.s), n ? OR_COLS[(n - 1) % OR_COLS.length] : null, n ? nSub : 0, ctxShow(b.s.ctx_pct));
     }
-    for (const m of minis.values()) paintBot(m, famCol(m.info && m.info.model, m.generic), "busy", null, 0);
+    for (const m of minis.values()) paintUnit(m, subFam(m), "busy", null, 0, null);
     if (dyn) dyn.classList.toggle("lights-off", open.length === 0);
     if (stage) stage.classList.toggle("lights-off", open.length === 0);
     synced = true;
@@ -915,8 +1038,9 @@
   // nearest to the room's gathering point first, no two unit boxes overlapping (also across rooms).
   // If a room cannot fit everyone, units shrink a step; at the smallest size the rest become "+N".
   const LEVELS = [1.18, 1.04, 0.92, 0.82, 0.72];
-  const SUB_K = 0.7;
-  function unitBox(sx, sy, k) { return { x: sx - 15 * k, y: sy - 58 * k, w: 30 * k, h: 64 * k }; }
+  const SUB_K = 0.68; // subagents: the same forms, smaller (~0.6-0.7x of a session; 28-34 px tall at 1440)
+  // screen box of a unit standing at (sx,sy): its family's width and height (from DIMS), not a fixed robot box
+  function unitBox(sx, sy, k, o) { const d = (o && o.dims) || DIMS.unknown, t = -d.top + 4; return { x: sx - d.hw * k, y: sy - t * k, w: 2 * d.hw * k, h: (t + 8) * k }; }
   const boxHit = (a, b, pad) => !(a.x + a.w + pad <= b.x || b.x + b.w + pad <= a.x || a.y + a.h + pad <= b.y || b.y + b.h + pad <= a.y);
   const candCache = {};
   function roomCands(k) {
@@ -952,12 +1076,12 @@
         const tryPlace = (o, k, podOK) => {
           // keep the current slot when it still fits
           if (o.slot && o.slotRoom === rk && o.slotK === k) {
-            const s = P(o.slot[0], o.slot[1], ROOM_Z), bx = unitBox(s[0], s[1], k);
+            const s = P(o.slot[0], o.slot[1], ROOM_Z), bx = unitBox(s[0], s[1], k, o);
             if (!placed.some((p) => boxHit(p, bx, 1)) && !local.some((p) => boxHit(p, bx, 1))) { local.push(bx); res.set(o, o.slot); return true; }
           }
           for (const c of cands) {
             if (c.w[2] && !podOK) continue;
-            const bx = unitBox(c.s[0], c.s[1], k);
+            const bx = unitBox(c.s[0], c.s[1], k, o);
             if (placed.some((p) => boxHit(p, bx, 1)) || local.some((p) => boxHit(p, bx, 1))) continue;
             local.push(bx); res.set(o, c.w); return true;
           }
@@ -1132,7 +1256,7 @@
 
   // ---------------- labels ----------------
   // Billboard specs per degradation level. Each returns {w,h,draw(g)}; level 0 is the full billboard.
-  function statusCol(o) { return o.kind === "sub" ? famCol(o.info && o.info.model, o.generic) : stateOf(o.s) === "need" ? NEED : stateOf(o.s) === "idle" ? IDLE : famCol(o.s.model); }
+  function statusCol(o) { return o.kind === "sub" ? MODEL[subFam(o)] : stateOf(o.s) === "need" ? NEED : stateOf(o.s) === "idle" ? IDLE : famCol(o.s.model); }
   function specFor(o, level) {
     if (o.kind === "sub") return subSpec(o, level);
     const st = stateOf(o.s);
@@ -1146,7 +1270,7 @@
     const s = o.s, st = stateOf(s), col = famCol(s.model), sc = st === "need" ? NEED : col;
     const n = orNum.get(o.id), chip = orChip(n), chipW = chip ? tw(chip, FONT.chip) + 10 : 0;
     const title = fitPx(s.title || "(untitled)", 230, FONT.title);
-    const proj = projName(s.project), model = shortModel(s.model) || famOf(s.model);
+    const proj = projName(s.project), model = shortModel(s.model) || famKey(s.model);
     const pct = ctxShow(s.ctx_pct);
     const actMax = level === 0 ? 300 : 180;
     const act = st === "need" ? fitPx(s.needs_action || "waiting for you", actMax - tw("NEEDS YOU  ", FONT.mono), FONT.mono) : fitPx("> " + ((s.last_activity && s.last_activity.text) || doingText(s) || "working"), actMax, FONT.mono);
@@ -1196,7 +1320,7 @@
   }
   function subSpec(o, level) {
     const parent = bots.get(o.parentId), n = parent && orNum.get(parent.id);
-    const col = famCol(o.info && o.info.model, o.generic);
+    const col = MODEL[subFam(o)];
     const type = fitPx(o.generic ? "subagent" : (o.info && o.info.type) || "agent", 150, FONT.type);
     const chip = orChip(n), chipW = chip ? tw(chip, FONT.chip) + 10 : 0;
     const act = fitPx("> " + ((o.info && o.info.last_activity && o.info.last_activity.text) || "starting"), level === 0 ? 240 : 150, FONT.mono);
@@ -1235,8 +1359,7 @@
     const w = atTarget && o.slot ? o.slot : [o.wx, o.wy];
     const s = P(w[0], w[1], atTarget && o.slot ? ROOM_Z : zAt(w[0], w[1]));
     const k = o.k;
-    const top = o.kind === "main" && stateOf(o.s) === "need" ? 78 : 60;
-    return [s[0], s[1] - top * k];
+    return [s[0], s[1] - unitTop(o) * k];
   }
   function priorityOf(o) {
     if (o.kind === "sub") return 3;
@@ -1265,8 +1388,8 @@
     for (const m of minis.values()) if (!m.generic && m.slot && !m.hiddenFull && m.phase !== "fade") units.push(m);
     units.sort((a, b) => priorityOf(a) - priorityOf(b) || (a.key < b.key ? -1 : 1));
     // obstacles: every unit at its target slot, +N markers
-    const unitBoxes = units.map((o) => { const s = P(o.slot[0], o.slot[1], ROOM_Z); return { o, r: unitBox(s[0], s[1], o.k) }; });
-    for (const b of bots.values()) if (!units.includes(b) && b.slot && !b.hiddenFull) { const s = P(b.slot[0], b.slot[1], ROOM_Z); unitBoxes.push({ o: b, r: unitBox(s[0], s[1], b.k) }); }
+    const unitBoxes = units.map((o) => { const s = P(o.slot[0], o.slot[1], ROOM_Z); return { o, r: unitBox(s[0], s[1], o.k, o) }; });
+    for (const b of bots.values()) if (!units.includes(b) && b.slot && !b.hiddenFull) { const s = P(b.slot[0], b.slot[1], ROOM_Z); unitBoxes.push({ o: b, r: unitBox(s[0], s[1], b.k, b) }); }
     const markBoxes = [...markers.values()].map((m) => m.box).filter(Boolean);
     const topBand = LAY.OY - 3.8 * LAY.S; // above the charge bay's back wall
     const placedR = [], placedS = [];
@@ -1342,7 +1465,7 @@
     }
     for (const dy of [12, 30, 54, 84, 120, 160]) for (const f of [0.5, 0.2, 0.8, 0.04, 0.96]) out.push([ax - w * f, ay - dy - h]);
     for (const dy of [-h / 2, -h - 6, 10, 30]) { out.push([ax + 22, ay + dy]); out.push([ax - 22 - w, ay + dy]); }
-    const by = ay + (o.kind === "main" && stateOf(o.s) === "need" ? 84 : 66) * o.k;
+    const by = ay + (unitTop(o) + 6) * o.k;
     for (const dy of [8, 30, 56]) for (const f of [0.5, 0.15, 0.85]) out.push([ax - w * f, by + dy]);
     for (let y = 8; y + h < H - 8; y += 10) { out.push([8, y]); out.push([W - 8 - w, y]); }
     for (let x = 8; x + w < W - 8; x += 14) { out.push([x, 8]); out.push([x, H - 8 - h]); out.push([x, 8 + h + 8]); out.push([x, H - 2 * h - 16]); }
@@ -1406,12 +1529,21 @@
       ack.setAttribute("rx", (14 + (1 - k) * 18).toFixed(1)); ack.setAttribute("ry", ((14 + (1 - k) * 18) * 0.45).toFixed(1));
       ack.style.opacity = (k * 0.9).toFixed(2); o.dirty = true; o._ack = true;
     } else if (o._ack) { ack.setAttribute("rx", 0); ack.setAttribute("ry", 0); o._ack = false; }
-    if (!o.dirty) return;
+    if (!o.dirty && !o.tilt) return;
     o.dirty = false;
     const s = screenOf(o);
     const sc = o.k * (o.kind === "sub" ? Math.max(0.001, o.scale) : 1);
     o.g.setAttribute("transform", `translate(${s[0].toFixed(1)},${s[1].toFixed(1)})`);
-    o.v.sc.setAttribute("transform", `scale(${sc.toFixed(3)})`);
+    const scs = sc.toFixed(3);
+    if (o._sc !== scs) { o.v.sc.setAttribute("transform", `scale(${scs})`); o._sc = scs; }
+    // gliding: the body leans into the direction of travel (no legs), and eases back upright on arrival
+    let want = 0;
+    if (o.path && animOK()) { const dx = s[0] - (o._sx == null ? s[0] : o._sx); if (Math.abs(dx) > 0.05) o._dir = Math.sign(dx); want = (o._dir || 0) * 9; }
+    o._sx = s[0];
+    o.tilt = Math.abs(want - o.tilt) < 0.15 ? want : o.tilt + (want - o.tilt) * 0.2;
+    if (!animOK()) o.tilt = 0;
+    const ts = o.tilt.toFixed(1);
+    if (o._tiltSet !== ts) { o.v.tilt.setAttribute("transform", ts === "0.0" ? "" : `rotate(${ts} 0 ${o.dims.cy})`); o._tiltSet = ts; }
     const op = o.opacity;
     if (o._op !== op) { o.g.style.opacity = op >= 1 ? "" : op.toFixed(2); o._op = op; }
     o.g.classList.toggle("moving", !!o.path);
@@ -1504,12 +1636,15 @@
     const leg = document.getElementById("floor-legend");
     const st = src();
     if (leg) {
-      if (!leg.dataset.done) {
+      if (!leg.dataset.done && dyn) {
+        // gradients come from the scene's <defs> (document-wide ids), so the key is built once the scene exists
         leg.dataset.done = "1";
-        leg.innerHTML = `<div class="flx-key">${["opus", "sonnet", "fable", "haiku", "other"].map((f) => `<span><span class="sw" style="background:${MODEL[f]}"></span>${f}</span>`).join("")}
-          <span><span class="flx-k-ring"></span>busy -- ring + visor in model colour</span><span><span class="flx-k-need"></span>needs you -- red beacon, waits in the airlock</span>
-          <span><span class="flx-k-idle"></span>idle -- docked in the charge bay</span><span><span class="flx-k-cond"></span>conduit -- orchestrator (OR-n) to subagent</span>
-          <span><span class="flx-k-pkt"></span>BRIEF out / REPORT back</span><span class="muted">gauge: amber 65%, red 85% -- click a unit for details</span></div>
+        const FORM = { fable: "armillary + crown", opus: "glass bubble + band", sonnet: "wide rings + moon", haiku: "comet + tight ring", gpt: "/ codex -- cube in a cage", unknown: "grey sphere, dashed ring, ?" };
+        const icon = (f) => `<svg class="flx-k-unit" viewBox="-27 -54 54 62" width="26" height="30" aria-hidden="true">${floorShape(f, 15, `fill="${rgba(MODEL[f], 0.14)}" stroke="${MODEL[f]}" stroke-width="1.6"`)}${BODY[f](kit(f, false), false, false)}</svg>`;
+        leg.innerHTML = `<div class="flx-key flx-forms">${FAMS.map((f) => `<span>${icon(f)}<span><b style="color:${shade(MODEL[f], 1.3)}">${f === "gpt" ? "gpt" : f}</b> ${FORM[f]}</span></span>`).join("")}</div>
+          <div class="flx-key"><span><span class="flx-k-ring"></span>working -- bobs, rings rock, halo pulses</span><span><span class="flx-k-need"></span>needs you -- red beacon, waits in the airlock</span>
+          <span><span class="flx-k-idle"></span>idle -- sinks, rings still, core dims; docked in the charge bay</span><span><span class="flx-k-cond"></span>conduit -- orchestrator (OR-n) to subagent</span>
+          <span><span class="flx-k-pkt"></span>BRIEF out / REPORT back</span><span class="muted">floor arc = context: amber 65%, red 85% -- click a unit for details</span></div>
           <div class="flx-zones" id="flx-zones"></div>`;
       }
       const z = leg.querySelector("#flx-zones");
@@ -1615,7 +1750,7 @@
     const lab = [...labels.values()].filter((l) => l.placed && l.g.style.display !== "none").map((l) => ({ key: l.key, x: l.tx, y: l.ty, w: l.w, h: l.h, level: l.level }));
     let labelOverlaps = 0; const lp = [];
     for (let i = 0; i < lab.length; i++) for (let j = i + 1; j < lab.length; j++) if (boxHit(lab[i], lab[j], 0)) { labelOverlaps++; lp.push([lab[i].key, lab[j].key]); }
-    const us = [...bots.values(), ...minis.values()].filter((o) => o.slot && !o.hiddenFull && !(o.kind === "main" && o.leaving)).map((o) => { const s = P(o.slot[0], o.slot[1], ROOM_Z); return { key: o.key, r: unitBox(s[0], s[1], o.k) }; });
+    const us = [...bots.values(), ...minis.values()].filter((o) => o.slot && !o.hiddenFull && !(o.kind === "main" && o.leaving)).map((o) => { const s = P(o.slot[0], o.slot[1], ROOM_Z); return { key: o.key, r: unitBox(s[0], s[1], o.k, o) }; });
     let botOverlaps = 0; const bp = [];
     for (let i = 0; i < us.length; i++) for (let j = i + 1; j < us.length; j++) if (boxHit(us[i].r, us[j].r, 0)) { botOverlaps++; bp.push([us[i].key, us[j].key]); }
     let labelOnBot = 0;

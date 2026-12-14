@@ -210,7 +210,14 @@ def build_state(index, cfg):
             "cost": cost, "tokens": toks,
             "last_activity": agg["last_activity"],
             "_times": [e[0] for e in agg["events"] if e[0] >= now - 30 * DAY],
-            "running": bool(agg["last_ts"] and now - agg["last_ts"] < 120 and not meta.get("finished")),
+            # A subagent writes nothing to its transcript during a long tool call or a long
+            # generation, so 120 s of silence alone is not "stopped". While the parent CLI
+            # process is alive and the meta file has no finished flag, allow a longer quiet window.
+            "running": bool(
+                agg["last_ts"] and not meta.get("finished")
+                and (now - agg["last_ts"] < 120
+                     or (parent in live and now - agg["last_ts"] < cfg.get("subagent_quiet_seconds", 1800)))
+            ),
         }
         subs_by_parent[parent].append(row)
         sub_rows.append(row)

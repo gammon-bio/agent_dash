@@ -284,11 +284,12 @@ dialog p { font-size: 12.5px; }
 /* units */
 .flx-bot { cursor: pointer; }
 .flx-hit { fill: transparent; }
-.flx-ring { fill-opacity: 1; }
-.flx-thr { fill: #bdf3ff; opacity: .9; }
-.flx-bot.idle .flx-thr { fill: #4a5466; opacity: .5; }
+/* units are luminous cores (see floor.js "unit drawing"); ring strokes are non-scaling (screen px) on the
+   desktop scene, but scale with the unit in the shrunken narrow scene so they do not swamp it */
 .flx-ack { fill: none; stroke: #ffe28a; stroke-width: 2; }
 .flx-zz text { font-family: var(--mono); }
+.flx-bot text { font-family: -apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; pointer-events: none; }
+.floor-wrap.narrow .flx-bot * { vector-effect: none; }
 .flx-more { cursor: default; }
 .flx-more rect { fill: #0a101b; stroke: #ff8fa3; stroke-width: 1; }
 .flx-more text { font: 700 11px -apple-system, "Helvetica Neue", Arial, sans-serif; fill: #ffd0d8; }
@@ -324,10 +325,19 @@ dialog p { font-size: 12.5px; }
   .flx-amb-room.on .flx-holo { animation: flx-holo 3s ease-in-out infinite; }
   .flx-amb-room.on .flx-charge { animation: flx-pulse 3s ease-in-out infinite; }
   .flx-amb-room.on .flx-chase { animation: flx-blink 1.4s steps(1) infinite; }
-  .flx-bot.busy .flx-bobg, .flx-bot.need .flx-bobg { animation: flx-bob 2.8s ease-in-out infinite; }
-  .flx-bot.moving .flx-bobg { animation: flx-step .32s ease-in-out infinite; }
-  .flx-bot.busy .flx-ring { animation: flx-pulse 2.4s ease-in-out infinite; }
-  .flx-bot.need .flx-ring, .flx-beacon { animation: flx-pulse 1.1s ease-in-out infinite; }
+  /* working: bob, rings rock / spin, halo pulses. idle: no motion. moving: glide (no bob), tilt set by floor.js */
+  .flx-bot.busy .flx-bobg, .flx-bot.need .flx-bobg { animation: flx-bob 3.2s ease-in-out infinite; animation-delay: var(--d, 0s); }
+  .flx-bot.busy .flx-rock, .flx-bot.need .flx-rock { animation: flx-rock 5s ease-in-out infinite; animation-delay: var(--d, 0s); }
+  .flx-bot.busy .flx-rock-s, .flx-bot.need .flx-rock-s { animation: flx-rock-s 4.4s ease-in-out infinite; animation-delay: var(--d, 0s); }
+  .flx-bot.busy .flx-rock2, .flx-bot.need .flx-rock2 { animation: flx-rock 3.6s ease-in-out infinite reverse; animation-delay: var(--d, 0s); }
+  .flx-bot.busy .flx-spin, .flx-bot.need .flx-spin { animation: flx-spin 9s linear infinite; }
+  .flx-bot.busy .flx-bob2, .flx-bot.need .flx-bob2 { animation: flx-bob 2.6s ease-in-out infinite; animation-delay: calc(var(--d, 0s) - 1.1s); }
+  .flx-bot.busy .flx-halo { animation: flx-halo-p 2.4s ease-in-out infinite; animation-delay: var(--d, 0s); }
+  .flx-bot.moving .flx-bobg { animation: none; }
+  .flx-bot.need .flx-needglow { animation: flx-pulse 1s ease-in-out infinite; }
+  .flx-bot.need .flx-ripple { animation: flx-ripple 1.6s ease-out infinite; }
+  .flx-beacon { animation: flx-beacon 1s ease-in-out infinite; }
+  .flx-zz { animation: flx-zz 3s ease-in-out infinite; }
   .flx-lead circle { animation: none; }
 }
 .flx-amb-room:not(.on) .flx-pulse, .flx-amb-room:not(.on) .flx-holo { opacity: .45; }
@@ -336,13 +346,23 @@ dialog p { font-size: 12.5px; }
 @keyframes flx-pulse { 0%, 100% { opacity: .95; } 50% { opacity: .35; } }
 @keyframes flx-holo { 0%, 100% { opacity: .9; transform: translateY(0); } 40% { opacity: .6; } 60% { opacity: 1; transform: translateY(-2px); } }
 @keyframes flx-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
-@keyframes flx-step { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
+@keyframes flx-rock { 0%, 100% { transform: rotate(-7deg); } 50% { transform: rotate(7deg); } }
+@keyframes flx-rock-s { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+@keyframes flx-spin { to { transform: rotate(360deg); } }
+@keyframes flx-halo-p { 0%, 100% { opacity: .7; } 50% { opacity: 1; } }
+@keyframes flx-ripple { 0% { transform: scale(1); opacity: .9; } 100% { transform: scale(1.6); opacity: 0; } }
+@keyframes flx-beacon { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.15); opacity: .85; } }
+@keyframes flx-zz { 0%, 100% { transform: translateY(0); opacity: .7; } 50% { transform: translateY(-3px); opacity: 1; } }
 /* key + zone occupancy (HTML, under the scene) */
 .floor-legend { display: block; margin-top: 8px; }
 .flx-key { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px; color: var(--text-secondary); align-items: center; }
 .flx-key > span { display: inline-flex; align-items: center; gap: 6px; }
 .flx-key .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .flx-k-ring { width: 16px; height: 7px; border-radius: 50%; border: 1.6px solid #3987e5; display: inline-block; }
+.flx-forms { margin-bottom: 6px; gap: 6px 18px; }
+.flx-forms b { font-weight: 700; }
+.flx-k-unit { flex: none; overflow: visible; background: #0a111d; border-radius: 4px; }
+.flx-k-unit * { vector-effect: none; }
 .flx-k-need { width: 9px; height: 9px; background: #ff4d6d; transform: rotate(45deg); display: inline-block; }
 .flx-k-idle { width: 16px; height: 7px; border-radius: 50%; border: 1.4px solid #7d8aa0; display: inline-block; }
 .flx-k-cond { width: 18px; height: 2px; background: #3ee8ff; display: inline-block; }
