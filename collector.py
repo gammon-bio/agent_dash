@@ -33,8 +33,15 @@ DESKTOP_GLOB = os.path.join(
     HOME, "Library", "Application Support", "Claude", "claude-code-sessions", "*", "*", "local_*.json"
 )
 
-CACHE_VERSION = 5
+CACHE_VERSION = 6
 SKIP_MARKERS = (b'"type":"api-request', b'"type":"file-history', b'"type":"queue-operation"')
+# queue-operation lines are otherwise skipped, but the ones carrying a task notification end a background run
+KEEP_MARKER = b"<task-notification>"
+QOP_MARKER = b'"type":"queue-operation"'
+TASK_ID_RE = re.compile(r"<task-id>([A-Za-z0-9_.-]+)</task-id>")
+KILL_TOOLS = ("TaskStop", "KillShell", "KillBash")
+BG_PENDING_CAP = 40  # recent Bash tool_use briefs kept to label a background start
+BG_OPEN_CAP = 50  # open background runs remembered per transcript (oldest dropped first)
 
 
 def parse_ts(s):
@@ -118,12 +125,70 @@ def new_agg(kind):
         "compactions": 0,
         "pr": None,
         "seen": [],
+        # background runs (Bash run_in_background, or a command moved to the background):
+        # START = user record whose toolUseResult has backgroundTaskId; FINISH = that id inside a
+        # <task-notification> (queue-operation or user record), or a TaskStop/KillShell call naming it.
+        "bg_open": {},  # id -> {"brief", "ts"}
+        "bg_pending": {},  # tool_use_id -> brief of a recent Bash call (to label its START)
     }
+
+
+def _bg_finish(agg, ids):
+    for i in ids:
+        agg["bg_open"].pop(i, None)
+
+
+def track_background(agg, d, ts):
+    """Open/close background runs from one record. Returns True if the record is consumed here
+    (a queue-operation, which must not touch any other aggregate)."""
+    t = d.get("type")
+    if t == "queue-operation":
+        c = d.get("content")
+        if isinstance(c, str) and "<task-notification>" in c:
+            _bg_finish(agg, TASK_ID_RE.findall(c))
+        return True
+    if d.get("isSidechain"):
+        return False
+    if t == "assistant":
+        for c in (d.get("message") or {}).get("content") or []:
+            if not isinstance(c, dict) or c.get("type") != "tool_use":
+                continue
+            name, inp = c.get("name") or "", c.get("input") or {}
+            if name in KILL_TOOLS and isinstance(inp, dict):
+                _bg_finish(agg, [v for v in inp.values() if isinstance(v, str)])
+            elif name == "Bash" and c.get("id"):
+                pend = agg["bg_pending"]
+                pend[c["id"]] = clip(tool_brief(name, inp), 60)
+                while len(pend) > BG_PENDING_CAP:
+                    pend.pop(next(iter(pend)))
+    elif t == "user":
+        tur = d.get("toolUseResult")
+        if isinstance(tur, dict) and tur.get("backgroundTaskId"):
+            brief = None
+            content = (d.get("message") or {}).get("content")
+            if isinstance(content, list):
+                for c in content:
+                    if isinstance(c, dict) and c.get("type") == "tool_result":
+                        brief = agg["bg_pending"].pop(c.get("tool_use_id"), None) or brief
+            agg["bg_open"][str(tur["backgroundTaskId"])] = {"brief": brief or "Bash: background command", "ts": ts}
+            while len(agg["bg_open"]) > BG_OPEN_CAP:
+                agg["bg_open"].pop(next(iter(agg["bg_open"])))
+        elif agg["bg_open"]:
+            content = (d.get("message") or {}).get("content")
+            texts = [content] if isinstance(content, str) else [
+                c.get("text") for c in content or [] if isinstance(c, dict) and isinstance(c.get("text"), str)
+            ] if isinstance(content, list) else []
+            for s in texts:
+                if "<task-notification>" in s:
+                    _bg_finish(agg, TASK_ID_RE.findall(s))
+    return False
 
 
 def ingest_line(agg, d, seen):
     t = d.get("type")
     ts = parse_ts(d.get("timestamp"))
+    if track_background(agg, d, ts):
+        return
     if ts:
         if agg["first_ts"] is None or ts < agg["first_ts"]:
             agg["first_ts"] = ts
@@ -271,7 +336,10 @@ class Index:
         if end < 0:
             return
         for line in data[: end + 1].split(b"\n"):
-            if not line or any(m in line[:120] for m in SKIP_MARKERS):
+            if not line:
+                continue
+            head = line[:120]
+            if any(m in head for m in SKIP_MARKERS) and not (QOP_MARKER in head and KEEP_MARKER in line):
                 continue
             try:
                 d = json.loads(line)

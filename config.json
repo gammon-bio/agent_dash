@@ -26,6 +26,9 @@
   "five_hour_block_floor_minutes": 60,
   "weekly_reset": {"weekday": 3, "hour_utc": 6, "_comment": "weekday: Mon=0 ... Sun=6. Thu 06:00 UTC matches the app's usage card on 2026-11-07."},
 
+  "bg_task_max_age_seconds": 86400,
+  "bg_task_note": "Lab floor run bay: a background command with no completion notification is dropped after this many seconds (a session closed or killed mid-run never sends one).",
+
   "main_projects_count": 6,
   "pinned_projects": [],
   "hidden_projects": []

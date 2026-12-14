@@ -280,6 +280,9 @@ def build_state(index, cfg):
                  "last_activity": s_["last_activity"]}
                 for s_ in sorted((x for x in subs if x["running"]), key=lambda x: (x["first_ts"] or 0, x["id"]))
             ][:12],
+            # background runs still open (started, no task-notification / stop yet), oldest first,
+            # for the Lab floor run bay; empty for closed sessions and runs older than the max age
+            "bg_tasks": bg_tasks(agg, status, now, cfg),
             "status_detail": pts.get("status_detail"),
             "status_category": pts.get("status_category"),
             "needs_action": pts.get("needs_action") or None,
@@ -304,6 +307,24 @@ def build_state(index, cfg):
         "daily": build_daily(index, cfg, now),
         "pricing_assumed": sorted({e[1] for e in ev if not price_for(e[1], cfg)[1]}),
     }
+
+
+BG_TASKS_CAP = 6
+
+
+def bg_tasks(agg, status, now, cfg):
+    """Open background runs of a main session: [{id, brief, started_ts}], oldest first, capped at 6.
+    Only for sessions that are not closed; runs older than bg_task_max_age_seconds are dropped."""
+    if status not in ("busy", "idle"):
+        return []
+    max_age = cfg.get("bg_task_max_age_seconds", DAY)
+    rows = [
+        {"id": tid, "brief": t.get("brief"), "started_ts": t.get("ts")}
+        for tid, t in (agg.get("bg_open") or {}).items()
+        if t.get("ts") and now - t["ts"] <= max_age
+    ]
+    rows.sort(key=lambda r: (r["started_ts"], r["id"]))
+    return rows[:BG_TASKS_CAP]
 
 
 IDLE_GAP = 300  # seconds; a gap longer than this between assistant messages counts as idle
