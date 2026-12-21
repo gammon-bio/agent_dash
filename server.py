@@ -58,22 +58,45 @@ UUID_RE = re.compile(r"^[0-9a-f-]{36}$")
 
 def session_detail(sid):
     """Timeline for one session, parsed on demand from its transcript."""
-    path = None
-    for p, e in HUB.index.files.items():
-        if e["agg"]["kind"] == "main" and (e["agg"]["sid"] == sid or os.path.basename(p) == sid + ".jsonl"):
-            path = p
-            break
-    if not path:
-        return None
+    # Snapshot everything needed from the index under the lock (refresh() mutates it in place);
+    # the slow transcript parse below runs outside it.
+    with HUB.lock:
+        path = None
+        for p, e in HUB.index.files.items():
+            if e["agg"]["kind"] == "main" and (e["agg"]["sid"] == sid or os.path.basename(p) == sid + ".jsonl"):
+                path = p
+                break
+        if not path:
+            return None
+        agg = HUB.index.files[path]["agg"]
+        cfg = HUB.cfg
+        ctx = [[e[0], A.ctx_tokens(e)] for e in agg["events"] if not e[7]]
+        subs = [
+            {"type": m.get("agentType") or ("workflow-agent" if m.get("_workflow") else "unknown"),
+             "desc": m.get("description"), "finished": m.get("finished"), "workflow": m.get("_workflow"),
+             "model": (a["events"][-1][1] if a["events"] else m.get("pickedEffortModel")),
+             "cost": sum(A.event_cost(e, cfg) for e in a["events"]),
+             "tokens": sum(A.tok_total(e) for e in a["events"]),
+             "first_ts": a["first_ts"], "last_ts": a["last_ts"], "last_activity": a["last_activity"]}
+            for _, parent, m, a in HUB.index.subs() if parent == sid
+        ]
+        tools = sorted(agg["tools"].items(), key=lambda kv: -kv[1])
+        skills = sorted(agg["skills"].items(), key=lambda kv: -kv[1])
     items = []
     seen_text = set()
-    with open(path, "rb") as f:
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return None
+    with f:
         for line in f:
             if any(m in line[:120] for m in C.SKIP_MARKERS):
                 continue
             try:
                 d = json.loads(line)
             except Exception:
+                continue
+            if not C.line_ok(d):
                 continue
             t = d.get("type")
             ts = C.parse_ts(d.get("timestamp"))
@@ -97,24 +120,12 @@ def session_detail(sid):
                         items.append({"ts": ts, "kind": kind, "text": C.tool_brief(name, c.get("input") or {})})
             elif t == "system" and d.get("subtype") in ("compact_boundary", "away_summary"):
                 items.append({"ts": ts, "kind": d["subtype"], "text": C.clip(d.get("content") or "context compacted", 400)})
-    agg = HUB.index.files[path]["agg"]
-    cfg = HUB.cfg
-    ctx = [[e[0], A.ctx_tokens(e)] for e in agg["events"] if not e[7]]
-    subs = [
-        {"type": m.get("agentType") or ("workflow-agent" if m.get("_workflow") else "unknown"),
-         "desc": m.get("description"), "finished": m.get("finished"), "workflow": m.get("_workflow"),
-         "model": (a["events"][-1][1] if a["events"] else m.get("pickedEffortModel")),
-         "cost": sum(A.event_cost(e, cfg) for e in a["events"]),
-         "tokens": sum(A.tok_total(e) for e in a["events"]),
-         "first_ts": a["first_ts"], "last_ts": a["last_ts"], "last_activity": a["last_activity"]}
-        for _, parent, m, a in HUB.index.subs() if parent == sid
-    ]
     subs.sort(key=lambda s: s["first_ts"] or 0, reverse=True)
     return {
         "id": sid, "path": path, "timeline": items[-150:], "timeline_total": len(items),
         "ctx_series": ctx[-400:], "subagents": subs,
-        "tools": sorted(agg["tools"].items(), key=lambda kv: -kv[1]),
-        "skills": sorted(agg["skills"].items(), key=lambda kv: -kv[1]),
+        "tools": tools,
+        "skills": skills,
     }
 
 
@@ -134,7 +145,9 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if not origin:
             return False
-        return (urlparse(origin).hostname or "") in ("127.0.0.1", "localhost", "::1")
+        o = urlparse(origin)
+        # same origin as this page: http scheme and host:port identical to the Host header
+        return o.scheme == "http" and o.netloc == (self.headers.get("Host") or "")
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
@@ -175,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "forbidden"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if n < 0:
+                raise ValueError("negative Content-Length")
             body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
         except Exception:
             return self._send(400, {"error": "bad json"})
@@ -203,7 +218,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "bad window"})
             try:
                 pct = float(body.get("pct"))
-                cap = A.calibrate(HUB.index, A.load_config(), key, pct)
+                with HUB.lock:
+                    cap = A.calibrate(HUB.index, A.load_config(), key, pct)
             except (TypeError, ValueError) as e:
                 return self._send(400, {"error": str(e)})
             HUB.get_state(force=True)

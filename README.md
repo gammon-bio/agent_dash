@@ -2,6 +2,10 @@
 
 A local dashboard for every Claude Code session on this Mac: what each one is doing, which repo it's in and what that repo is for, context and token use, plan-limit estimates, main projects, and which models and subagents get used most. Each session has a button that opens it in the Claude desktop app.
 
+![Lab floor demo: two sessions orchestrating subagents across the planning deck and worker floor](docs/lab-floor-demo.gif)
+
+*The Lab floor tab during a live review: sessions on the planning deck hand work to subagents on the worker floor. Session cards and hover tooltips are blurred in this clip.*
+
 Python 3 standard library only: nothing to install, no environment changes. It reads Claude Code's local files and never writes to them.
 
 ## Run
@@ -20,6 +24,7 @@ This opens http://127.0.0.1:8765. Use `./run.sh --port 9000` for another port, o
 | **Sessions** | Every session on record, filterable (live / 24h / 7d / 30d / all, search, archived) and sortable. Click a title for the detail drawer: context over time, subagents, tools, and a timeline of prompts, replies and tool calls |
 | **Projects** | Sessions grouped by git repo (worktrees fold into their parent). Main projects get a card with the README/CLAUDE.md purpose, latest CHANGELOG heading, open-question count from `OPEN_QUESTIONS.md`, active hours and cost over 7/30 days, models, subagents, skills, and live/recent sessions. ★ pins a project |
 | **Models & agents** | By time range: cost and tokens per model (main loop vs subagents), subagent runs by agent type, top tools, top skills |
+| **Lab floor** | A live isometric map of every open session, placed by what it is doing: the planning deck (delegating or thinking), the worker floor (running its own tools, plus every subagent), the run bay (idle with a background command still open), the airlock (waiting on you), and a B1 basement strip for idle sessions (click the strip to open it). Hover a unit for its card, or switch **Labels** to keep cards on; click a unit for the detail drawer |
 
 ## Where the data comes from
 
@@ -45,6 +50,7 @@ History only goes back as far as Claude Code keeps transcripts.
   - treating plan usage as cost-weighted is an assumption. One check so far: calibrated at 21:27 UTC, the estimate read 34% (5-hour) and 18% (weekly) at 21:48, and the app read 34% and 18%. Re-calibrate whenever it drifts.
 - **Active time** is the sum of gaps between consecutive assistant messages, with any gap over 5 minutes counted as idle. Overlapping sessions in one project are merged, not added. Desktop sessions don't write `turn_duration` records, so those can't be used.
 - **"Subagents running"** is a heuristic: a subagent with no `finished` flag and a message in the last 2 minutes.
+- **Open background runs** (the Lab floor run bay, `bg_tasks` in `/api/state`) are also a heuristic: a run starts at a tool result carrying a background task id and ends when that id shows up in a completion notification or a stop call. A run that never sends one, such as a session killed mid-run, is dropped after `bg_task_max_age_seconds` (24 hours by default).
 
 ## Config
 

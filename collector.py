@@ -184,6 +184,27 @@ def track_background(agg, d, ts):
     return False
 
 
+def line_ok(d):
+    """True if a decoded record has the shapes ingest_line relies on (checked before any mutation)."""
+    if not isinstance(d, dict):
+        return False
+    if d.get("type") in ("assistant", "user"):
+        msg = d.get("message")
+        if msg and not isinstance(msg, dict):
+            return False
+        if d.get("type") == "assistant" and msg:
+            if msg.get("content") and not isinstance(msg["content"], list):
+                return False
+            if msg.get("usage") and not isinstance(msg["usage"], dict):
+                return False
+            if (msg.get("usage") or {}).get("cache_creation") and not isinstance((msg["usage"])["cache_creation"], dict):
+                return False
+            for c in msg.get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("input") and not isinstance(c["input"], dict):
+                    return False
+    return True
+
+
 def ingest_line(agg, d, seen):
     t = d.get("type")
     ts = parse_ts(d.get("timestamp"))
@@ -316,7 +337,10 @@ class Index:
             kind = "sub" if "/subagents/" in p else "main"
             if not ent or st.st_size < ent["offset"]:
                 ent = {"size": 0, "mtime": 0, "offset": 0, "agg": new_agg(kind)}
-            self._parse_from(p, ent)
+            try:
+                self._parse_from(p, ent)
+            except OSError:
+                continue  # vanished or unreadable since stat: retry (or drop) on the next refresh
             ent["size"], ent["mtime"] = st.st_size, st.st_mtime
             self.files[p] = ent
             changed += 1
@@ -345,7 +369,12 @@ class Index:
                 d = json.loads(line)
             except Exception:
                 continue
-            ingest_line(agg, d, seen)
+            if not line_ok(d):
+                continue
+            try:
+                ingest_line(agg, d, seen)
+            except Exception:
+                continue  # backstop: one bad record must not stop the offset advancing
         ent["offset"] += end + 1
 
     # ---- accessors ----
