@@ -100,3 +100,4 @@
 - README: Lab floor tab, `bg_tasks` heuristic, demo GIF `docs/lab-floor-demo.gif` (last 19 s of a screen recording, airlock cards and hover tooltips blurred). Raw `*.mov` recordings are gitignored.
 - Builder-reported check: 21 of 21 (`check_fixes.py` in the session scratchpad, not kept in the repo).
 - Not fixed (frontend review): with the basement open, cards for the off-screen planning deck still take label slots and their leader lines run off the top (`static/floor.js` ~1425-1500); a crowded station shrinks units before showing "+N"; `app.js:132` copy-resume command breaks on a cwd containing an apostrophe. Run bay still not seen with a live background run.
+- Demo GIF re-rendered with only the three airlock cards blurred (Caleb: subagent tooltips are fine to show; they cover this repo and a public one).

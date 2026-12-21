@@ -4,7 +4,7 @@ A local dashboard for every Claude Code session on this Mac: what each one is do
 
 ![Lab floor demo: two sessions orchestrating subagents across the planning deck and worker floor](docs/lab-floor-demo.gif)
 
-*The Lab floor tab during a live review: sessions on the planning deck hand work to subagents on the worker floor. Session cards and hover tooltips are blurred in this clip.*
+*The Lab floor tab during a live review: sessions on the planning deck hand work to subagents on the worker floor. Hovering a unit shows what it is doing. The three waiting-session cards are blurred in this clip.*
 
 Python 3 standard library only: nothing to install, no environment changes. It reads Claude Code's local files and never writes to them.
 
