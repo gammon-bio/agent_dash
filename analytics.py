@@ -156,7 +156,7 @@ def usage_block(all_events, now, cfg):
 
 def calibrate(index, cfg, key, pct, at=None):
     at = at or time.time()
-    ev = all_events(index)
+    ev = claude_events(index)
     win = window_costs(ev, at, cfg)[key]
     if pct <= 0 or win["cost"] <= 0:
         raise ValueError("need a positive percentage and some usage in the window")
@@ -167,11 +167,9 @@ def calibrate(index, cfg, key, pct, at=None):
 
 # ---------------- aggregation ----------------
 
-def all_events(index):
-    ev = []
-    for e in index.files.values():
-        ev.extend(e["agg"]["events"])
-    return ev
+def claude_events(index):
+    """Only Claude calls can start a plan block or affect calibration and pricing."""
+    return [e for a in index.records.values() if a["provider"] == "claude" for e in a["events"]]
 
 
 def bump(d, k, v=1):
@@ -183,22 +181,24 @@ def build_state(index, cfg):
     live = C.live_sessions()
     desk = C.desktop_sessions()
     cwin = C.context_windows({**cfg.get("context_windows", {})})
-    cw_default = cfg["context_window_default"]
 
     # subagents grouped by parent session
     subs_by_parent = defaultdict(list)
     sub_rows = []
     for path, parent, meta, agg in index.subs():
         models = defaultdict(int)
+        provider = agg["provider"]
         cost = 0.0
         toks = 0
         for e in agg["events"]:
             models[e[1]] += 1
-            cost += event_cost(e, cfg)
+            if provider == "claude":
+                cost += event_cost(e, cfg)
             toks += tok_total(e)
         main_model = max(models, key=models.get) if models else meta.get("pickedEffortModel")
         row = {
-            "id": os.path.basename(path)[: -len(".jsonl")] if path.endswith(".jsonl") else os.path.basename(path),
+            "id": agg["sid"] if provider == "codex" else os.path.basename(path)[:-6],
+            "provider": provider,
             "type": meta.get("agentType") or ("workflow-agent" if meta.get("_workflow") else "unknown"),
             "builtin": meta.get("isBuiltIn"),
             "workflow": meta.get("_workflow"),
@@ -210,14 +210,7 @@ def build_state(index, cfg):
             "cost": cost, "tokens": toks,
             "last_activity": agg["last_activity"],
             "_times": [e[0] for e in agg["events"] if e[0] >= now - 30 * DAY],
-            # A subagent writes nothing to its transcript during a long tool call or a long
-            # generation, so 120 s of silence alone is not "stopped". While the parent CLI
-            # process is alive and the meta file has no finished flag, allow a longer quiet window.
-            "running": bool(
-                agg["last_ts"] and not meta.get("finished")
-                and (now - agg["last_ts"] < 120
-                     or (parent in live and now - agg["last_ts"] < cfg.get("subagent_quiet_seconds", 1800)))
-            ),
+            "running": C.ADAPTERS[provider].running(agg, parent, meta, now, cfg, live),
         }
         subs_by_parent[parent].append(row)
         sub_rows.append(row)
@@ -225,51 +218,34 @@ def build_state(index, cfg):
     sessions = []
     for path, agg in index.mains().items():
         sid = agg["sid"] or os.path.basename(path)[:-6]
-        if not agg["events"] and not agg["first_prompt"]:
+        provider = agg["provider"]
+        if not (agg["events"] or agg["first_prompt"] or agg.get("phase") or agg["last_activity"]):
             continue
-        d = desk.get(sid) or {}
-        l = live.get(sid) or {}
-        main_ev = [e for e in agg["events"] if not e[7]]
-        last = max(main_ev, key=lambda e: e[0]) if main_ev else None
-        model = (last[1] if last else None) or d.get("model")
-        ctx = ctx_tokens(last) if last else 0
-        window = cwin.get(model) or cw_default
+        view = C.ADAPTERS[provider].session(agg, sid, now, cfg, live, desk, cwin)
+        window, ctx = view["ctx_window"], view["ctx_tokens"]
         subs = subs_by_parent.get(sid, [])
-        own_cost = sum(event_cost(e, cfg) for e in agg["events"])
+        priced = agg["events"] if provider == "claude" else []
+        own_cost = sum(event_cost(e, cfg) for e in priced)
         sub_cost = sum(s["cost"] for s in subs)
+        recent_cost = sum(event_cost(e, cfg) for e in priced if e[0] >= now - DAY)
+        recent_cost += sum(s["cost"] for s in subs if (s["last_ts"] or 0) >= now - DAY)
         models = defaultdict(int)
         for e in agg["events"]:
             models[e[1]] += 1
-        local_id = l.get("hostSessionId") or d.get("sessionId")
-        if local_id and not str(local_id).startswith("local_"):
-            local_id = None
-        pts = d.get("postTurnSummary") or {}
-        last_ts = max(filter(None, [agg["last_ts"], (d.get("lastActivityAt") or 0) / 1000 or None,
-                                    (l.get("updatedAt") or 0) / 1000 or None]), default=None)
-        status = l.get("status") if l else "closed"
-        cwd = agg["cwd"] or d.get("cwd") or l.get("cwd")
         sessions.append({
-            "id": sid,
-            "local_id": local_id,
-            "link": f"claude://claude.ai/epitaxy/{local_id}" if local_id else None,
-            "title": d.get("title") or l.get("name") or agg["custom_title"] or agg["ai_title"] or agg["first_prompt"] or sid[:8],
-            "cwd": cwd,
-            "project": C.repo_root(cwd),
+            **view,
+            "provider": provider, "id": sid,
+            "project": C.repo_root(view["cwd"]),
             "branch": agg["branch"],
-            "status": status if status in ("busy", "idle") else "closed",
-            "entrypoint": l.get("entrypoint") or ("claude-desktop" if d else "cli"),
-            "archived": bool(d.get("isArchived")),
-            "first_ts": agg["first_ts"], "last_ts": last_ts,
-            "model": model, "models": dict(models),
-            "effort": agg["effort"] or d.get("effort"),
-            "permission_mode": d.get("permissionMode"),
-            "ctx_tokens": ctx, "ctx_window": window, "ctx_pct": (ctx / window * 100) if window else None,
+            "first_ts": agg["first_ts"],
+            "models": dict(models),
+            "ctx_pct": (ctx / window * 100) if window and ctx is not None else None,
             "compactions": agg["compactions"],
             "tokens": sum(tok_total(e) for e in agg["events"]),
             "out_tokens": sum(e[3] for e in agg["events"]),
-            "cost": own_cost, "sub_cost": sub_cost,
-            "cost_24h": sum(event_cost(e, cfg) for e in agg["events"] if e[0] >= now - DAY)
-                        + sum(s["cost"] for s in subs if (s["last_ts"] or 0) >= now - DAY),
+            "cost": own_cost if provider == "claude" else None,
+            "sub_cost": sub_cost if provider == "claude" else None,
+            "cost_24h": recent_cost if provider == "claude" else None,
             "human_turns": agg["human_turns"],
             "active_h": active_seconds([e[0] for e in agg["events"]] + [t for s_ in subs for t in s_["_times"]]) / 3600,
             "subagents": len(subs),
@@ -282,11 +258,7 @@ def build_state(index, cfg):
             ][:12],
             # background runs still open (started, no task-notification / stop yet), oldest first,
             # for the Lab floor run bay; empty for closed sessions and runs older than the max age
-            "bg_tasks": bg_tasks(agg, status, now, cfg),
-            "status_detail": pts.get("status_detail"),
-            "status_category": pts.get("status_category"),
-            "needs_action": pts.get("needs_action") or None,
-            "wrap_up": (d.get("turnWrapUp") or {}).get("description"),
+            "bg_tasks": bg_tasks(agg, view["status"], now, cfg),
             "away_summary": agg["away_summary"],
             "last_prompt": agg["last_prompt"],
             "first_prompt": agg["first_prompt"],
@@ -297,7 +269,7 @@ def build_state(index, cfg):
         })
     sessions.sort(key=lambda s: s["last_ts"] or 0, reverse=True)
 
-    ev = all_events(index)
+    ev = claude_events(index)
     return {
         "generated_at": now,
         "usage": usage_block(ev, now, cfg),
@@ -357,28 +329,35 @@ def in_range(ts, now, rng):
 
 
 def build_breakdowns(index, sessions, sub_rows, cfg, now):
-    sess_by_id = {s["id"]: s for s in sessions}
     out = {}
-    mains = list(index.mains().values())
     for rng in RANGES:
         models = {}
-        for agg in mains:
+        for agg in index.records.values():
+            provider = agg["provider"]
             for e in agg["events"]:
-                if in_range(e[0], now, rng):
-                    m = models.setdefault(e[1], {"model": e[1], "cost": 0.0, "tokens": 0, "out": 0, "msgs": 0, "sub_cost": 0.0})
-                    m["cost"] += event_cost(e, cfg); m["tokens"] += tok_total(e); m["out"] += e[3]; m["msgs"] += 1
-        for _, _, _, agg in index.subs():
-            for e in agg["events"]:
-                if in_range(e[0], now, rng):
-                    m = models.setdefault(e[1], {"model": e[1], "cost": 0.0, "tokens": 0, "out": 0, "msgs": 0, "sub_cost": 0.0})
-                    c = event_cost(e, cfg)
-                    m["cost"] += c; m["sub_cost"] += c; m["tokens"] += tok_total(e); m["out"] += e[3]; m["msgs"] += 1
+                if not in_range(e[0], now, rng):
+                    continue
+                key = (provider, e[1])
+                m = models.setdefault(key, {"provider": provider, "model": e[1], "cost": 0.0,
+                                            "tokens": 0, "out": 0, "msgs": 0, "sub_cost": 0.0, "sub_tokens": 0})
+                if provider == "claude":
+                    cost = event_cost(e, cfg)
+                    m["cost"] += cost
+                    if agg["kind"] == "sub":
+                        m["sub_cost"] += cost
+                if agg["kind"] == "sub":
+                    m["sub_tokens"] += tok_total(e)
+                m["tokens"] += tok_total(e)
+                m["out"] += e[3]
+                m["msgs"] += 1
         agents = {}
         for r in sub_rows:
             if not in_range(r["first_ts"], now, rng):
                 continue
-            a = agents.setdefault(r["type"], {"type": r["type"], "count": 0, "cost": 0.0, "tokens": 0, "models": {},
-                                               "builtin": r["builtin"], "workflow": 0})
+            a = agents.setdefault((r["provider"], r["type"]), {
+                "provider": r["provider"], "type": r["type"], "count": 0, "cost": 0.0,
+                "tokens": 0, "models": {}, "builtin": r["builtin"], "workflow": 0,
+            })
             a["count"] += 1; a["cost"] += r["cost"]; a["tokens"] += r["tokens"]
             a["workflow"] += 1 if r["workflow"] else 0
             if r["model"]:
@@ -395,8 +374,13 @@ def build_breakdowns(index, sessions, sub_rows, cfg, now):
         for s in sessions:
             if in_range(s["last_ts"], now, rng) and s["model"]:
                 bump(mains_model, s["model"])
+        for row in list(models.values()) + list(agents.values()):
+            if row["provider"] == "codex":
+                row["cost"] = None
+                if "sub_cost" in row:
+                    row["sub_cost"] = None
         out[rng] = {
-            "models": sorted(models.values(), key=lambda m: -m["cost"]),
+            "models": sorted(models.values(), key=lambda m: (-(m["cost"] or 0), -m["tokens"])),
             "agents": sorted(agents.values(), key=lambda a: -a["count"]),
             "tools": sorted(tools.items(), key=lambda kv: -kv[1])[:20],
             "skills": sorted(skills.items(), key=lambda kv: -kv[1])[:15],
@@ -416,13 +400,12 @@ def build_daily(index, cfg, now):
     start = now - 30 * DAY
     by = {d: defaultdict(float) for d in days}
     times = []
-    for e in index.files.values():
-        agg = e["agg"]
+    for agg in index.records.values():
         for ev in agg["events"]:
             if ev[0] >= start:
                 times.append(ev[0])
                 k = day_key(ev[0])
-                if k in by:
+                if k in by and agg["provider"] == "claude":
                     by[k][family(ev[1])] += event_cost(ev, cfg)
     active = active_by_day(times, days)
     return [{"day": d, "cost": dict(by[d]), "active_h": active[d]} for d in days]
@@ -451,7 +434,7 @@ def build_projects(index, sessions, sub_rows, cfg, now):
             continue
         p = proj(root)
         for e in agg["events"]:
-            c = event_cost(e, cfg)
+            c = event_cost(e, cfg) if agg["provider"] == "claude" else 0
             p["cost_all"] += c
             if e[0] >= start30:
                 p["cost_30d"] += c
@@ -509,7 +492,7 @@ def build_projects(index, sessions, sub_rows, cfg, now):
     for p in out:
         if len(main) >= max(n, len(main)):
             break
-        if p not in main and (p["active_h_30d"] > 0 or p["cost_30d"] > 0):
+        if p not in main and (p["active_h_30d"] > 0 or p["cost_30d"] > 0 or p["live"]):
             main.append(p)
     for p in out:
         p["main"] = p in main

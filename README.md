@@ -1,12 +1,12 @@
 # Agent Dash
 
-A local dashboard for every Claude Code session on this Mac: what each one is doing, which repo it's in and what that repo is for, context and token use, plan-limit estimates, main projects, and which models and subagents get used most. Each session has a button that opens it in the Claude desktop app.
+A local dashboard for Claude Code and Codex on this Mac. Follow sessions on the Lab floor, inspect their tools and timelines, and compare activity by project and model. Claude desktop sessions keep their Open button. Codex sessions offer a copyable CLI resume command.
 
 ![Lab floor demo: two sessions orchestrating subagents across the planning deck and worker floor](docs/lab-floor-demo.gif)
 
 *The Lab floor tab during a live review: sessions on the planning deck hand work to subagents on the worker floor. Hovering a unit shows what it is doing. The three waiting-session cards are blurred in this clip.*
 
-Python 3 standard library only: nothing to install, no environment changes. It reads Claude Code's local files and never writes to them.
+Python 3 standard library only: nothing to install, no environment changes. Both providers are read-only. See [Mac validation and cleanup](docs/codex-mac.md) for setup, tests and a private check against real sessions.
 
 ## Run
 
@@ -30,6 +30,7 @@ This opens http://127.0.0.1:8765. Use `./run.sh --port 9000` for another port, o
 
 | Source | Used for |
 |---|---|
+| `$CODEX_HOME/{sessions,archived_sessions}/**/rollout-*.jsonl` | Codex UUID, cwd, branch, model, effort, messages, tool names, explicit subagent relationships, token snapshots and inferred turn state |
 | `~/.claude/projects/*/<session>.jsonl` | prompts, replies, tool calls, token usage, branch, PR links, recaps |
 | `~/.claude/projects/*/<session>/subagents/**/agent-*.jsonl` + `.meta.json` | subagent type, model, description, tokens |
 | `~/.claude/sessions/<pid>.json` | which sessions have a running process, busy vs idle |
@@ -37,9 +38,16 @@ This opens http://127.0.0.1:8765. Use `./run.sh --port 9000` for another port, o
 | `~/.claude/settings.json` | per-model context window (`modelSettings.<model>.autoCompactWindow`) |
 | each repo's `README.md`, `CLAUDE.md`, `CHANGELOG.md`, `OPEN_QUESTIONS.md`, `.git/config` | project purpose, latest change, open questions, GitHub link |
 
-History only goes back as far as Claude Code keeps transcripts.
+Codex defaults to `~/.codex`. All accounts sharing that home may appear. Launch with `AGENT_DASH_CODEX=0` for Claude alone. Only plaintext rollouts with a valid thread UUID are supported. No cloud queries, auth files, database reads or new runtime dependencies. The ignored cache and localhost API contain private session details. Keep them local.
 
-## How the numbers are computed, and their limits
+## Codex telemetry
+
+- `ClaudeAdapter` and `CodexAdapter` share incremental indexing, cache version 7 and the existing session and Lab Floor contracts. Claude IDs remain unchanged. Codex IDs use `codex-<uuid>` in state and detail routes. Desktop links and Claude plan calibration remain exclusive to Claude.
+- Codex status is inferred. A started turn, prompt or tool call is busy for up to 900 seconds of silence. A completed or aborted turn is idle for 300 seconds. Stale or archived sessions are closed. The settings are `codex_busy_seconds` and `codex_idle_seconds`. Explicit subagent records appear under their parent. Codex tool arguments, outputs, reasoning and developer messages are excluded from the timeline.
+- Input and output are counted once using increases in thread-wide cumulative counters from `token_count` or `token_usage_record`. An explicit zero resets the counter. Older nonzero snapshots are ignored. Cached tokens are a subset of input, and reasoning is a subset of output. Context uses the latest response's input plus output. Missing windows stay unknown. Sessions without usable totals contribute no tokens. Activity time uses usage timestamps. Dollar figures, plan estimates, burn rate and calibration cover Claude only.
+- Run `python3 -m unittest discover -s tests -v`. Optional `node tests/floor.cjs` checks both layouts with a simulated DOM. With the dashboard running on the default port, `python3 check_codex.py --port 8765` compares the latest indexed main thread to its local file without printing private content.
+
+## Claude Code estimates and shared activity metrics
 
 - **Tokens** are counted once per API message. Claude Code writes one transcript record per content block, each repeating the same `usage`, so counting records would roughly double the totals. All 27,389 records checked on 2026-11-07 carried a message id.
 - **Context** is input + cache-read + cache-write tokens of the session's latest main-loop call. Checked against the app's own context meter: 52% vs 52%.

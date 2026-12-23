@@ -1,6 +1,6 @@
-"""Incremental indexer for Claude Code session data.
+"""Incremental indexer for Claude Code and Codex session data.
 
-Reads (never writes) these sources:
+Codex rollouts are handled by codex_adapter. Claude reads these sources:
   ~/.claude/projects/<dir>/<sid>.jsonl                 main session transcripts
   ~/.claude/projects/<dir>/<sid>/subagents/agent-*.jsonl (+ .meta.json)  subagent transcripts
   ~/.claude/sessions/<pid>.json                        live CLI processes (busy/idle, desktop id)
@@ -19,11 +19,14 @@ unique message.id.
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+
+from codex_adapter import CodexAdapter
+from telemetry import clip, parse_ts
 
 HOME = os.path.expanduser("~")
 CLAUDE_DIR = os.path.join(HOME, ".claude")
@@ -33,7 +36,7 @@ DESKTOP_GLOB = os.path.join(
     HOME, "Library", "Application Support", "Claude", "claude-code-sessions", "*", "*", "local_*.json"
 )
 
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 SKIP_MARKERS = (b'"type":"api-request', b'"type":"file-history', b'"type":"queue-operation"')
 # queue-operation lines are otherwise skipped, but the ones carrying a task notification end a background run
 KEEP_MARKER = b"<task-notification>"
@@ -42,22 +45,6 @@ TASK_ID_RE = re.compile(r"<task-id>([A-Za-z0-9_.-]+)</task-id>")
 KILL_TOOLS = ("TaskStop", "KillShell", "KillBash")
 BG_PENDING_CAP = 40  # recent Bash tool_use briefs kept to label a background start
 BG_OPEN_CAP = 50  # open background runs remembered per transcript (oldest dropped first)
-
-
-def parse_ts(s):
-    if not s:
-        return None
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except Exception:
-        return None
-
-
-def clip(s, n=240):
-    if s is None:
-        return None
-    s = re.sub(r"\s+", " ", str(s)).strip()
-    return s if len(s) <= n else s[: n - 1] + "…"
 
 
 def human_text(content):
@@ -97,9 +84,10 @@ def tool_brief(name, inp):
     return name
 
 
-def new_agg(kind):
+def new_agg(kind, provider="claude"):
     return {
         "kind": kind,
+        "provider": provider,
         "sid": None,
         "cwd": None,
         "branch": None,
@@ -297,11 +285,138 @@ def ingest_line(agg, d, seen):
             agg["away_ts"] = ts
 
 
+class ClaudeAdapter:
+    name = "claude"
+
+    @staticmethod
+    def discover():
+        for path in glob.iglob(os.path.join(PROJECTS_DIR, "*", "*.jsonl")):
+            yield path, "main", False
+        pattern = os.path.join(PROJECTS_DIR, "*", "*", "subagents", "**", "agent-*.jsonl")
+        for path in glob.iglob(pattern, recursive=True):
+            yield path, "sub", False
+
+    @staticmethod
+    def decode(line):
+        head = line[:120]
+        if any(m in head for m in SKIP_MARKERS) and not (QOP_MARKER in head and KEEP_MARKER in line):
+            return None
+        d = json.loads(line)
+        return d if line_ok(d) else None
+
+    ingest = staticmethod(ingest_line)
+
+    @staticmethod
+    def timeline(agg, d, seen_text, items):
+        t = d.get("type")
+        ts = parse_ts(d.get("timestamp"))
+        if t == "user" and not d.get("isMeta") and not d.get("isSidechain"):
+            txt = human_text((d.get("message") or {}).get("content"))
+            if txt:
+                items.append({"ts": ts, "kind": "prompt", "text": clip(txt, 600)})
+        elif t == "assistant" and not d.get("isSidechain"):
+            for c in (d.get("message") or {}).get("content") or []:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "text" and c.get("text", "").strip():
+                    key = c["text"][:200]
+                    if key in seen_text:
+                        continue
+                    seen_text.add(key)
+                    items.append({"ts": ts, "kind": "text", "text": clip(c["text"], 600)})
+                elif c.get("type") == "tool_use":
+                    name = c.get("name") or "?"
+                    kind = "agent" if name in ("Agent", "Task") else "tool"
+                    items.append({"ts": ts, "kind": kind, "text": tool_brief(name, c.get("input") or {})})
+        elif t == "system" and d.get("subtype") in ("compact_boundary", "away_summary"):
+            items.append({"ts": ts, "kind": d["subtype"], "text": clip(d.get("content") or "context compacted", 400)})
+
+    @staticmethod
+    def sub_info(path, agg):
+        rel = os.path.relpath(path, PROJECTS_DIR).split(os.sep)
+        meta = read_json(path[:-6] + ".meta.json")
+        meta = meta if isinstance(meta, dict) else {}
+        meta["_workflow"] = "/workflows/" in path
+        return rel[1], meta
+
+    @staticmethod
+    def running(agg, parent, meta, now, cfg, live):
+        # A long tool call can leave the transcript silent. Give live parents extra time.
+        age = now - (agg["last_ts"] or 0)
+        return bool(agg["last_ts"] and not meta.get("finished") and
+                    (age < 120 or (parent in live and age < cfg.get("subagent_quiet_seconds", 1800))))
+
+    @staticmethod
+    def session(agg, sid, now, cfg, live, desk, windows):
+        d, l = desk.get(sid) or {}, live.get(sid) or {}
+        last = max((e for e in agg["events"] if not e[7]), key=lambda e: e[0], default=None)
+        model = (last[1] if last else None) or d.get("model")
+        local_id = l.get("hostSessionId") or d.get("sessionId")
+        if local_id and not str(local_id).startswith("local_"):
+            local_id = None
+        pts = d.get("postTurnSummary") or {}
+        last_ts = max(filter(None, [agg["last_ts"], (d.get("lastActivityAt") or 0) / 1000 or None,
+                                    (l.get("updatedAt") or 0) / 1000 or None]), default=None)
+        status = l.get("status")
+        return {
+            "local_id": local_id,
+            "link": f"claude://claude.ai/epitaxy/{local_id}" if local_id else None,
+            "title": d.get("title") or l.get("name") or agg["custom_title"] or agg["ai_title"] or agg["first_prompt"] or sid[:8],
+            "cwd": agg["cwd"] or d.get("cwd") or l.get("cwd"),
+            "status": status if status in ("busy", "idle") else "closed",
+            "entrypoint": l.get("entrypoint") or ("claude-desktop" if d else "cli"),
+            "archived": bool(d.get("isArchived")), "last_ts": last_ts,
+            "model": model, "effort": agg["effort"] or d.get("effort"),
+            "permission_mode": d.get("permissionMode"),
+            "ctx_tokens": last[2] + sum(last[4:7]) if last else 0,
+            "ctx_window": windows.get(model) or cfg["context_window_default"],
+            "status_detail": pts.get("status_detail"), "status_category": pts.get("status_category"),
+            "needs_action": pts.get("needs_action") or None,
+            "wrap_up": (d.get("turnWrapUp") or {}).get("description"),
+        }
+
+
+ADAPTERS = {a.name: a for a in (ClaudeAdapter, CodexAdapter)}
+
+
+def parse_record(adapter, line, agg, seen, items=None):
+    """Use the same decoder and fault boundary for indexing and on-demand detail."""
+    try:
+        record = adapter.decode(line)
+        if record is not None:
+            if items is None:
+                adapter.ingest(agg, record, seen)
+            else:
+                adapter.timeline(agg, record, seen, items)
+    except Exception:
+        # Preserve progress on malformed records, including unexpected nested shapes.
+        return
+
+
+def timeline(path, provider, limit):
+    items, seen = [], set()
+    scratch = new_agg("main", provider)
+    with open(path, "rb") as f:
+        for line in f:
+            limit -= len(line)
+            if limit < 0 or not line.endswith(b"\n"):
+                break
+            parse_record(ADAPTERS[provider], line, scratch, seen, items)
+    return items
+
+
+def _tail_digest(f, end):
+    size = min(256, end)
+    f.seek(end - size)
+    return hashlib.blake2s(f.read(size), digest_size=16).hexdigest()
+
+
 class Index:
     def __init__(self, cache_path):
         self.cache_path = cache_path
         self.files = {}  # path -> {size, mtime, offset, agg}
         self._load()
+        self._select()
 
     def _load(self):
         try:
@@ -309,88 +424,98 @@ class Index:
                 data = json.load(f)
             if data.get("version") == CACHE_VERSION:
                 self.files = data["files"]
+                for entry in self.files.values():
+                    if entry["agg"]["provider"] not in ADAPTERS or "tail" not in entry:
+                        raise ValueError("invalid cache")
         except Exception:
             self.files = {}
 
     def save(self):
         os.makedirs(os.path.dirname(self.cache_path), exist_ok=True)
         tmp = self.cache_path + ".tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
             json.dump({"version": CACHE_VERSION, "files": self.files}, f, separators=(",", ":"))
         os.replace(tmp, self.cache_path)
 
     def refresh(self):
-        """Parse new bytes in every transcript. Returns number of files that changed."""
-        paths = glob.glob(os.path.join(PROJECTS_DIR, "*", "*.jsonl"))
-        # subagents/agent-*.jsonl, plus workflow agents under subagents/workflows/wf_*/agent-*.jsonl
-        paths += glob.glob(os.path.join(PROJECTS_DIR, "*", "*", "subagents", "**", "agent-*.jsonl"), recursive=True)
-        live = set(paths)
+        """One append cursor per file, shared by every provider."""
+        live = set()
         changed = 0
-        for p in paths:
-            try:
-                st = os.stat(p)
-            except FileNotFoundError:
-                continue
-            ent = self.files.get(p)
-            if ent and ent["size"] == st.st_size and ent["mtime"] == st.st_mtime:
-                continue
-            kind = "sub" if "/subagents/" in p else "main"
-            if not ent or st.st_size < ent["offset"]:
-                ent = {"size": 0, "mtime": 0, "offset": 0, "agg": new_agg(kind)}
-            try:
-                self._parse_from(p, ent)
-            except OSError:
-                continue  # vanished or unreadable since stat: retry (or drop) on the next refresh
-            ent["size"], ent["mtime"] = st.st_size, st.st_mtime
-            self.files[p] = ent
+        for adapter in ADAPTERS.values():
+            for path, kind, archived in adapter.discover():
+                live.add(path)
+                try:
+                    changed += self._refresh_file(path, adapter, kind, archived)
+                except OSError:
+                    continue  # vanished or unreadable since discovery
+        for path in set(self.files) - live:
+            del self.files[path]
             changed += 1
-        for p in list(self.files):
-            if p not in live:
-                del self.files[p]
-                changed += 1
+        if changed:
+            self._select()
         return changed
 
-    def _parse_from(self, path, ent):
-        agg = ent["agg"]
-        seen = set(agg["seen"])
+    def _refresh_file(self, path, adapter, kind, archived):
+        st = os.stat(path)
+        identity = [st.st_dev, st.st_ino]
+        ent = self.files.get(path)
+        if ent and ent["identity"] == identity and ent["agg"]["provider"] == adapter.name:
+            if ent["size"] == st.st_size and ent["mtime"] == st.st_mtime_ns:
+                return 0
+            # An in-place rewrite of equal size is not an append.
+            if st.st_size <= ent["size"]:
+                ent = None
+        else:
+            ent = None
         with open(path, "rb") as f:
+            # A rewritten file can grow past the previous cursor between polls.
+            if ent and _tail_digest(f, ent["size"]) != ent["tail"]:
+                ent = None
+            if ent is None:
+                agg = new_agg(kind, adapter.name)
+                agg["archived"] = archived
+                ent = {"identity": identity, "offset": 0, "agg": agg}
+            tail = _tail_digest(f, st.st_size)
             f.seek(ent["offset"])
-            data = f.read()
-        end = data.rfind(b"\n")
-        if end < 0:
-            return
-        for line in data[: end + 1].split(b"\n"):
-            if not line:
-                continue
-            head = line[:120]
-            if any(m in head for m in SKIP_MARKERS) and not (QOP_MARKER in head and KEEP_MARKER in line):
-                continue
-            try:
-                d = json.loads(line)
-            except Exception:
-                continue
-            if not line_ok(d):
-                continue
-            try:
-                ingest_line(agg, d, seen)
-            except Exception:
-                continue  # backstop: one bad record must not stop the offset advancing
-        ent["offset"] += end + 1
+            data = f.read(st.st_size - ent["offset"])
+        if len(data) != st.st_size - ent["offset"]:
+            return 0  # truncated while reading, retry on next poll
+        end = data.rfind(b"\n") + 1
+        if end:
+            seen = set(ent["agg"]["seen"])
+            for line in data[:end].splitlines():
+                if line:
+                    parse_record(adapter, line, ent["agg"], seen)
+            ent["offset"] += end
+        ent.update(size=st.st_size, mtime=st.st_mtime_ns, tail=tail)
+        self.files[path] = ent
+        return 1
 
-    # ---- accessors ----
+    def _select(self):
+        # A thread can have multiple physical rollouts, e.g. during archive or revert.
+        # Keep all cursors, but use a single winner for state, detail and *all* totals.
+        self.records = {}
+        winners = {}
+        for path, ent in self.files.items():
+            a = ent["agg"]
+            if a["provider"] == "claude":
+                self.records[path] = a
+            elif a["sid"]:
+                rank = (not a["archived"], a["last_ts"] or 0, ent["mtime"], path)
+                if a["sid"] not in winners or rank > winners[a["sid"]]:
+                    winners[a["sid"]] = rank
+        for *_, path in winners.values():
+            self.records[path] = self.files[path]["agg"]
+
     def mains(self):
-        return {p: e["agg"] for p, e in self.files.items() if e["agg"]["kind"] == "main"}
+        return {p: a for p, a in self.records.items() if a["kind"] == "main"}
 
     def subs(self):
         out = []
-        for p, e in self.files.items():
-            if e["agg"]["kind"] != "sub":
-                continue
-            rel = os.path.relpath(p, PROJECTS_DIR).split(os.sep)  # <projdir>/<sid>/subagents/...
-            parent_sid = rel[1]
-            meta = read_json(p[: -len(".jsonl")] + ".meta.json") or {}
-            meta["_workflow"] = "/workflows/" in p
-            out.append((p, parent_sid, meta, e["agg"]))
+        for path, agg in self.records.items():
+            if agg["kind"] == "sub":
+                parent, meta = ADAPTERS[agg["provider"]].sub_info(path, agg)
+                out.append((path, parent, meta, agg))
         return out
 
 
@@ -417,7 +542,7 @@ def live_sessions():
     out = {}
     for f in glob.glob(os.path.join(LIVE_DIR, "*.json")):
         d = read_json(f)
-        if not d or not d.get("sessionId") or not pid_alive(d.get("pid")):
+        if not isinstance(d, dict) or not d.get("sessionId") or not pid_alive(d.get("pid")):
             continue
         out[d["sessionId"]] = d
     return out
@@ -435,7 +560,7 @@ def desktop_sessions():
     out = {}
     for f in glob.glob(DESKTOP_GLOB):
         d = read_json(f)
-        if not d:
+        if not isinstance(d, dict):
             continue
         rec = {k: d.get(k) for k in DESKTOP_FIELDS}
         for k in ("cliSessionId", "lastAssistantCliSessionId"):

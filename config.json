@@ -3,6 +3,8 @@
   "host": "127.0.0.1",
   "port": 8765,
   "refresh_min_seconds": 3,
+  "codex_busy_seconds": 900,
+  "codex_idle_seconds": 300,
 
   "pricing_note": "USD per million tokens, API list prices. Used only to weight tokens into an API-equivalent cost estimate; plan usage is not billed this way.",
   "pricing": {

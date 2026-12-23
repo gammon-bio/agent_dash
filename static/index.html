@@ -26,12 +26,13 @@
 
 <main>
   <section id="tab-overview" class="tab on">
+    <div class="section-head"><h2>Claude plan estimates</h2><span class="muted">Dollar estimates cover Claude only.</span></div>
     <div id="usage-row" class="usage-row"></div>
     <div id="kpis" class="kpis"></div>
     <div class="section-head"><h2>Live sessions</h2><span class="muted" id="live-note"></span></div>
     <div id="live" class="cards"></div>
     <div class="grid2">
-      <div class="panel"><div class="panel-head"><h3>Usage by model, last 30 days</h3><span class="muted">API-equivalent $ / day</span></div><div id="chart-daily" class="chart"></div><div id="legend-daily" class="legend"></div></div>
+      <div class="panel"><div class="panel-head"><h3>Claude usage by model, last 30 days</h3><span class="muted">API-equivalent $ / day</span></div><div id="chart-daily" class="chart"></div><div id="legend-daily" class="legend"></div></div>
       <div class="panel"><div class="panel-head"><h3>Active hours, last 30 days</h3><span class="muted">time with assistant activity, all sessions merged</span></div><div id="chart-active" class="chart"></div></div>
     </div>
     <div class="section-head"><h2>Main projects</h2><a href="#" data-goto="projects" class="muted">all projects →</a></div>
@@ -43,7 +44,7 @@
       <div class="seg" id="sess-range">
         <button data-v="live" class="on">Live</button><button data-v="24h">24h</button><button data-v="7d">7d</button><button data-v="30d">30d</button><button data-v="all">All</button>
       </div>
-      <input id="sess-q" type="search" placeholder="Search title, project, prompt…">
+      <input id="sess-q" type="search" placeholder="Search provider, model, project, prompt…">
       <label class="chk"><input type="checkbox" id="sess-archived"> show archived</label>
       <span class="muted" id="sess-count"></span>
     </div>
@@ -60,7 +61,7 @@
     <div id="main-projects" class="pcards"></div>
     <div class="section-head"><h2>All projects</h2></div>
     <div class="table-wrap"><table class="tbl" id="proj-table">
-      <thead><tr><th></th><th>Project</th><th>Purpose</th><th class="r">Sessions</th><th class="r">Active 7d</th><th class="r">Active 30d</th><th class="r">$ 30d</th><th>30 days</th><th class="r">Last</th></tr></thead>
+      <thead><tr><th></th><th>Project</th><th>Purpose</th><th class="r">Sessions</th><th class="r">Active 7d</th><th class="r">Active 30d</th><th class="r">Claude $ 30d</th><th>30 days</th><th class="r">Last</th></tr></thead>
       <tbody></tbody></table></div>
   </section>
 
