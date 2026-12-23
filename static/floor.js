@@ -31,6 +31,10 @@
   }
   // tool name -> station (spec: "the existing tool -> station map"). Unknown tools and plain text -> planning.
   const TOOL_STATION = {
+    exec_command: "sequencer", shell: "sequencer", shell_command: "sequencer", local_shell_call: "sequencer",
+    write_stdin: "sequencer", apply_patch: "bench", read_file: "microscope", list_dir: "microscope",
+    grep_files: "microscope", tool_search_call: "microscope", web_search_call: "library", web_search: "library",
+    spawn_agent: "dispatch", send_input: "dispatch", wait_agent: "dispatch", close_agent: "dispatch",
     Read: "microscope", Grep: "microscope", Glob: "microscope", LS: "microscope", NotebookRead: "microscope",
     ToolSearch: "microscope", LSP: "microscope",
     Edit: "bench", Write: "bench", MultiEdit: "bench", NotebookEdit: "bench",
@@ -79,7 +83,7 @@
   function stationFor(text) {
     const t = toolOf(text);
     if (t === "mcp") return "library";
-    return (t && TOOL_STATION[t]) || "planning";
+    return Object.prototype.hasOwnProperty.call(TOOL_STATION, t) ? TOOL_STATION[t] : "planning";
   }
   const trunc = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n - 1).trimEnd() + "..." : s; };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -1739,7 +1743,7 @@
       const bgRows = b.area === "runbay" && bg.length ? `<div class="r"><span>elapsed</span><span>${esc(fmtElapsed(bgElapsed(s) || 0))}</span></div><div class="r"><span>jobs</span><span>${bg.length}</span></div>` : "";
       const doing = b.area === "runbay" && bg.length ? "$ " + String(bg[0].brief || "").replace(/^Bash:\s*/, "") : s.needs_action || doingText(s);
       showTip(e, `<div class="t">${esc(s.title)}</div>
-        <div class="r"><span>model</span><span>${esc(shortModel(s.model))}${s.effort ? " · " + esc(s.effort) : ""}</span></div>
+        <div class="r"><span>${s.provider === "codex" ? "Codex" : "Claude"}</span><span>${esc(shortModel(s.model))}${s.effort ? " · " + esc(s.effort) : ""}</span></div>
         <div class="r"><span>status</span><span>${esc(st)}</span></div>
         <div class="r"><span>context</span><span>${pct == null ? "--" : pct + "%"}</span></div>${bgRows}
         ${orNum.get(s.id) ? `<div class="r"><span>orchestrator</span><span>OR-${orNum.get(s.id)}</span></div>` : ""}
@@ -1832,7 +1836,7 @@
       const status = a === "runbay" ? `${fmtElapsed(bgElapsed(s) || 0)} elapsed · ${bgOf(s).length} job${bgOf(s).length === 1 ? "" : "s"}` : st === "need" ? "needs you" : st === "busy" ? "working" : idleText(s);
       return `<button class="flx-row ${cls}" data-detail="${esc(s.id)}"><span class="dot" style="background:${famCol(s.model)}"></span>
         <span class="tt">${esc(s.title || "(untitled)")}</span><span class="rm">${esc(AREAS[a].label)}</span>
-        <span class="st">${esc(status)}${pct == null ? "" : " · " + pct + "%"}</span>${extra || ""}</button>`;
+        <span class="st">${s.provider === "codex" ? "Codex · " : ""}${esc(status)}${pct == null ? "" : " · " + pct + "%"}</span>${extra || ""}</button>`;
     };
     const subLine = (s) => { const l = subsOf(s); return l.length ? `<span class="sb">${l.map((m) => `${esc(m.type || "agent")} @ ${esc(AREAS[(() => { const k = stationFor(m.last_activity && m.last_activity.text); return FLOOR_ST.has(k) ? k : "microscope"; })()].label)}`).join(", ")}</span>` : ""; };
     const sec = (title, cls, rows) => `<div class="flx-sec ${cls}"><div class="flx-sec-h">${title}</div>${rows || `<div class="muted flx-empty-row">none</div>`}</div>`;

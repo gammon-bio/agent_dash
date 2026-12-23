@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent Dash: local dashboard for Claude Code sessions. Standard library only.
+"""Agent Dash: local dashboard for Claude Code and Codex sessions. Standard library only.
 
     python3 server.py            # http://127.0.0.1:8765
     python3 server.py --port 9000 --no-browser
@@ -53,7 +53,7 @@ class Hub:
 
 
 HUB: Hub | None = None
-UUID_RE = re.compile(r"^[0-9a-f-]{36}$")
+SESSION_RE = re.compile(r"(?:codex-)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 
 
 def session_detail(sid):
@@ -61,68 +61,37 @@ def session_detail(sid):
     # Snapshot everything needed from the index under the lock (refresh() mutates it in place);
     # the slow transcript parse below runs outside it.
     with HUB.lock:
-        path = None
-        for p, e in HUB.index.files.items():
-            if e["agg"]["kind"] == "main" and (e["agg"]["sid"] == sid or os.path.basename(p) == sid + ".jsonl"):
-                path = p
+        for path, agg in HUB.index.mains().items():
+            if (agg["sid"] or os.path.basename(path)[:-6]) == sid:
                 break
-        if not path:
+        else:
             return None
-        agg = HUB.index.files[path]["agg"]
+        provider = agg["provider"]
+        limit = HUB.index.files[path]["offset"]
         cfg = HUB.cfg
-        ctx = [[e[0], A.ctx_tokens(e)] for e in agg["events"] if not e[7]]
+        ctx = (list(agg.get("context", [])) if provider == "codex" else
+               [[e[0], A.ctx_tokens(e)] for e in agg["events"] if not e[7]])
+        now = time.time()
         subs = [
             {"type": m.get("agentType") or ("workflow-agent" if m.get("_workflow") else "unknown"),
-             "desc": m.get("description"), "finished": m.get("finished"), "workflow": m.get("_workflow"),
+             "desc": m.get("description"), "workflow": m.get("_workflow"),
+             "finished": (not C.ADAPTERS[provider].running(a, parent, m, now, cfg, {})
+                          if provider == "codex" else m.get("finished")),
              "model": (a["events"][-1][1] if a["events"] else m.get("pickedEffortModel")),
-             "cost": sum(A.event_cost(e, cfg) for e in a["events"]),
+             "cost": sum(A.event_cost(e, cfg) for e in a["events"]) if provider == "claude" else None,
              "tokens": sum(A.tok_total(e) for e in a["events"]),
              "first_ts": a["first_ts"], "last_ts": a["last_ts"], "last_activity": a["last_activity"]}
             for _, parent, m, a in HUB.index.subs() if parent == sid
         ]
         tools = sorted(agg["tools"].items(), key=lambda kv: -kv[1])
         skills = sorted(agg["skills"].items(), key=lambda kv: -kv[1])
-    items = []
-    seen_text = set()
     try:
-        f = open(path, "rb")
+        items = C.timeline(path, provider, limit)
     except OSError:
         return None
-    with f:
-        for line in f:
-            if any(m in line[:120] for m in C.SKIP_MARKERS):
-                continue
-            try:
-                d = json.loads(line)
-            except Exception:
-                continue
-            if not C.line_ok(d):
-                continue
-            t = d.get("type")
-            ts = C.parse_ts(d.get("timestamp"))
-            if t == "user" and not d.get("isMeta") and not d.get("isSidechain"):
-                txt = C.human_text((d.get("message") or {}).get("content"))
-                if txt:
-                    items.append({"ts": ts, "kind": "prompt", "text": C.clip(txt, 600)})
-            elif t == "assistant" and not d.get("isSidechain"):
-                for c in (d.get("message") or {}).get("content") or []:
-                    if not isinstance(c, dict):
-                        continue
-                    if c.get("type") == "text" and c.get("text", "").strip():
-                        key = c["text"][:200]
-                        if key in seen_text:
-                            continue
-                        seen_text.add(key)
-                        items.append({"ts": ts, "kind": "text", "text": C.clip(c["text"], 600)})
-                    elif c.get("type") == "tool_use":
-                        name = c.get("name") or "?"
-                        kind = "agent" if name in ("Agent", "Task") else "tool"
-                        items.append({"ts": ts, "kind": kind, "text": C.tool_brief(name, c.get("input") or {})})
-            elif t == "system" and d.get("subtype") in ("compact_boundary", "away_summary"):
-                items.append({"ts": ts, "kind": d["subtype"], "text": C.clip(d.get("content") or "context compacted", 400)})
     subs.sort(key=lambda s: s["first_ts"] or 0, reverse=True)
     return {
-        "id": sid, "path": path, "timeline": items[-150:], "timeline_total": len(items),
+        "id": sid, "provider": provider, "path": path, "timeline": items[-150:], "timeline_total": len(items),
         "ctx_series": ctx[-400:], "subagents": subs,
         "tools": tools,
         "skills": skills,
@@ -168,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, HUB.get_state())
         if path.startswith("/api/session/"):
             sid = path.rsplit("/", 1)[-1]
-            if not UUID_RE.match(sid):
+            if not SESSION_RE.fullmatch(sid):
                 return self._send(400, {"error": "bad id"})
             HUB.get_state()
             d = session_detail(sid)
@@ -193,17 +162,19 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
         except Exception:
             return self._send(400, {"error": "bad json"})
+        if not isinstance(body, dict):
+            return self._send(400, {"error": "bad request"})
         path = urlparse(self.path).path
         state = HUB.get_state()
         known = {s["id"]: s for s in state["sessions"]}
 
         if path == "/api/open":
             # Only ever opens a claude:// link or folder that belongs to a known session.
-            s = known.get(body.get("id"))
+            s = known.get(body.get("id")) if isinstance(body.get("id"), str) else None
             if not s:
                 return self._send(404, {"error": "unknown session"})
             what = body.get("what")
-            if what == "app" and s.get("local_id"):
+            if what == "app" and s["provider"] == "claude" and s.get("local_id"):
                 target = f"claude://claude.ai/epitaxy/{s['local_id']}"
             elif what == "folder" and s.get("cwd") and os.path.isdir(s["cwd"]):
                 target = s["cwd"]

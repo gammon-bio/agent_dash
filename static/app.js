@@ -18,7 +18,7 @@ const fmtTok = (n) => {
   return String(n);
 };
 const fmtUsd = (n) => {
-  n = n || 0;
+  if (n == null) return "–";
   if (n >= 1000) return "$" + (n / 1000).toFixed(1) + "k";
   if (n >= 100) return "$" + n.toFixed(0);
   if (n >= 1) return "$" + n.toFixed(2);
@@ -67,7 +67,7 @@ async function load() {
     const r = await fetch("/api/state", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     STATE = await r.json();
-    STATE.sessions.forEach((s) => (s.total_cost = s.cost + s.sub_cost));
+    STATE.sessions.forEach((s) => (s.total_cost = s.cost == null ? null : s.cost + s.sub_cost));
     $("#pulse").className = "pulse ok";
     $("#updated").textContent = "updated " + clockTime(STATE.generated_at);
     render();
@@ -106,6 +106,11 @@ function render() {
   if (window.renderFloor) window.renderFloor();
 }
 
+function providerTag(s) {
+  return s.provider === "codex"
+    ? '<span class="tag" title="Status inferred from recent local rollouts">Codex</span>'
+    : '<span class="tag">Claude</span>';
+}
 function statusPill(s) {
   if (s.needs_action) return `<span class="pill needs" title="${esc(s.needs_action)}"><span class="dot"></span>needs you</span>`;
   const label = { busy: "working", idle: "idle", closed: "closed" }[s.status];
@@ -113,7 +118,8 @@ function statusPill(s) {
 }
 function ctxBar(s) {
   if (!s.ctx_tokens) return `<span class="muted">–</span>`;
-  const p = Math.min(100, s.ctx_pct || 0);
+  if (s.ctx_pct == null) return `<span class="muted">${fmtTok(s.ctx_tokens)} tokens</span>`;
+  const p = Math.min(100, s.ctx_pct);
   const cls = p >= 85 ? "crit" : p >= 65 ? "warn" : "";
   return `<div class="ctx" title="${fmtTok(s.ctx_tokens)} of ${fmtTok(s.ctx_window)} context window${s.compactions ? `, compacted ${s.compactions}×` : ""}"><div class="meter ${cls}"><span style="width:${p}%"></span></div><span class="num">${p.toFixed(0)}%</span></div>`;
 }
@@ -126,12 +132,19 @@ function doingText(s) {
   if (s.status === "busy" && s.last_activity && s.last_activity.text) return "Now: " + s.last_activity.text;
   return s.status_detail || s.wrap_up || s.away_summary || (s.last_activity && s.last_activity.text) || s.last_text || "";
 }
-function actionButtons(s, compact) {
+function resumeButton(s) {
+  const id = s.provider === "codex" ? s.id.slice("codex-".length) : s.id;
+  if (!/^[0-9a-f-]{36}$/.test(id) || s.archived && s.provider === "codex") return "";
+  const cwd = s.cwd ? "cd -- '" + s.cwd.replaceAll("'", "'\\''") + "' && " : "";
+  const cmd = s.provider === "codex" ? "codex resume " : "claude --resume ";
+  return `<button class="btn" data-copy="${esc(cwd + cmd + id)}" title="Copy a terminal command that resumes this session">Copy resume</button>`;
+}
+function actionButtons(s, compact, drawer = false) {
   const b = [];
   if (s.local_id) b.push(`<button class="btn go" data-open="app" data-id="${s.id}" title="Open this session in the Claude desktop app">Open ↗</button>`);
-  else b.push(`<button class="btn" data-copy="${esc(`cd '${s.cwd}' && claude --resume ${s.id}`)}" title="Copy a terminal command that resumes this session">Copy resume</button>`);
-  if (!compact) b.push(`<button class="btn" data-open="folder" data-id="${s.id}" title="Reveal the working folder in Finder">Folder</button>`);
-  b.push(`<button class="btn" data-detail="${s.id}">Details</button>`);
+  if (!s.local_id || drawer) b.push(resumeButton(s));
+  if (!compact && s.cwd) b.push(`<button class="btn" data-open="folder" data-id="${s.id}" title="Reveal the working folder in Finder">Folder</button>`);
+  if (!drawer) b.push(`<button class="btn" data-detail="${s.id}">Details</button>`);
   return b.join("");
 }
 
@@ -170,7 +183,7 @@ function renderKpis() {
     [busy.length, "working now"],
     [needs.length, "waiting on you"],
     [subsRunning, "subagents running"],
-    [fmtUsd(todayCost), "API-equiv. today"],
+    [fmtUsd(todayCost), "Claude $ today"],
     [fmtH(STATE.daily.slice(-7).reduce((a, d) => a + d.active_h, 0)), "active, last 7 days"],
   ];
   $("#kpis").innerHTML = k.map(([v, l]) => `<div class="kpi"><div class="v num">${v}</div><div class="l">${l}</div></div>`).join("");
@@ -182,7 +195,7 @@ function sessionCard(s) {
   const lp = s.last_prompt ? `<div class="prompt"><b>You:</b> ${esc(s.last_prompt)}</div>` : "";
   const pr = s.pr ? `<a class="tag" href="${esc(s.pr.url)}" target="_blank" rel="noopener">PR #${s.pr.number}</a>` : "";
   return `<div class="card ${s.status}">
-    <div class="row">${statusPill(s)}<div class="title" data-detail="${s.id}" title="${esc(s.title)}">${esc(s.title)}</div></div>
+    <div class="row">${statusPill(s)}${providerTag(s)}<div class="title" data-detail="${s.id}" title="${esc(s.title)}">${esc(s.title)}</div></div>
     <div class="row"><span class="proj" title="${esc(s.cwd)}">${esc(proj)}${s.branch && s.branch !== "HEAD" ? " · " + esc(s.branch) : ""}</span>${modelTag(s.model, s.effort)}${pr}</div>
     <div class="doing">${esc(doingText(s))}</div>
     ${lp}
@@ -195,8 +208,8 @@ function sessionCard(s) {
 function renderLive() {
   const live = STATE.sessions.filter((s) => s.status !== "closed" && !s.archived);
   live.sort((a, b) => (b.status === "busy") - (a.status === "busy") || !!b.needs_action - !!a.needs_action || (b.last_ts || 0) - (a.last_ts || 0));
-  $("#live-note").textContent = live.length ? `${live.length} open, sorted working → waiting → idle` : "";
-  $("#live").innerHTML = live.length ? live.map(sessionCard).join("") : `<div class="empty">No Claude Code processes running. Recent sessions are on the Sessions tab.</div>`;
+  $("#live-note").textContent = live.length ? `${live.length} open · Codex status is inferred from recent activity` : "";
+  $("#live").innerHTML = live.length ? live.map(sessionCard).join("") : `<div class="empty">No live sessions. Recent sessions are on the Sessions tab.</div>`;
 }
 
 // ---------------- charts ----------------
@@ -300,7 +313,7 @@ function renderStrip() {
     <div class="mini" data-proj="${esc(p.root)}">
       <div class="n"><span>${p.pinned ? "★ " : ""}${esc(p.name)}</span>${p.busy ? `<span class="pill busy"><span class="dot"></span>${p.busy}</span>` : p.live ? `<span class="pill idle">${p.live} open</span>` : ""}</div>
       <div class="p">${esc(p.purpose || shortPath(p.root))}</div>
-      <div class="s"><span>${fmtH(p.active_h_7d)} / 7d · ${fmtUsd(p.cost_7d)}</span>${spark(p.spark, 90, 22)}</div>
+      <div class="s"><span>${fmtH(p.active_h_7d)} / 7d · Claude ${fmtUsd(p.cost_7d)}</span>${spark(p.spark, 90, 22)}</div>
     </div>`).join("");
 }
 
@@ -308,7 +321,7 @@ function projectCard(p) {
   const sess = STATE.sessions.filter((s) => s.project === p.root && !s.archived);
   const live = sess.filter((s) => s.status !== "closed");
   const recent = sess.filter((s) => s.status === "closed").slice(0, Math.max(0, 5 - live.length));
-  const srow = (s) => `<div class="srow">${statusPill(s)}<span class="t" data-detail="${s.id}" title="${esc(doingText(s))}">${esc(s.title)}</span><span class="d">${ago(s.last_ts)}</span>${s.local_id ? `<button class="btn" data-open="app" data-id="${s.id}">Open ↗</button>` : ""}</div>`;
+  const srow = (s) => `<div class="srow">${statusPill(s)}${providerTag(s)}<span class="t" data-detail="${s.id}" title="${esc(doingText(s))}">${esc(s.title)}</span><span class="d">${ago(s.last_ts)}</span>${s.local_id ? `<button class="btn" data-open="app" data-id="${s.id}">Open ↗</button>` : ""}</div>`;
   const chips = (label, arr, fmt) => arr.length ? `<div class="chips"><span class="k">${label}</span>${arr.map(([k, v]) => `<span class="tag">${fmt ? fmt(k) : esc(k)} <span class="muted">${v}</span></span>`).join("")}</div>` : "";
   const latestDoing = live[0] || sess[0];
   return `<div class="pcard" id="proj-${cssId(p.root)}">
@@ -322,7 +335,7 @@ function projectCard(p) {
     <div class="nums">
       <div><b>${fmtH(p.active_h_7d)}</b><span>active, 7d</span></div>
       <div><b>${fmtH(p.active_h_30d)}</b><span>active, 30d</span></div>
-      <div><b>${fmtUsd(p.cost_30d)}</b><span>API-equiv., 30d</span></div>
+      <div><b>${fmtUsd(p.cost_30d)}</b><span>Claude $, 30d</span></div>
       <div><b>${fmtTok(p.tokens_30d)}</b><span>tokens, 30d</span></div>
     </div>
     ${latestDoing && doingText(latestDoing) ? `<div class="chips"><span class="k">latest</span><span>${esc(doingText(latestDoing))}</span></div>` : ""}
@@ -366,7 +379,7 @@ function sessFilter(s) {
   const span = { "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400 }[r];
   if (span && (s.last_ts || 0) < Date.now() / 1000 - span) return false;
   if (UI.q) {
-    const hay = [s.title, s.project, s.cwd, s.last_prompt, s.first_prompt, s.branch, s.status_detail, s.away_summary].join(" ").toLowerCase();
+    const hay = [s.provider, s.model, s.title, s.project, s.cwd, s.last_prompt, s.first_prompt, s.branch, s.status_detail, s.away_summary].join(" ").toLowerCase();
     if (!UI.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
   }
   return true;
@@ -385,7 +398,7 @@ function renderSessions() {
     th.classList.toggle("asc", th.dataset.k === k && asc);
   });
   $("#sess-table tbody").innerHTML = rows.map((s) => `<tr>
-    <td>${statusPill(s)}${s.archived ? ` <span class="pill arch">archived</span>` : ""}</td>
+    <td>${statusPill(s)}${providerTag(s)}${s.archived ? ` <span class="pill arch">archived</span>` : ""}</td>
     <td><div class="ttl" data-detail="${s.id}" title="${esc(s.title)}">${esc(s.title)}</div><div class="sub" title="${esc(doingText(s))}">${esc((s.project || "").split("/").pop())} · ${esc(doingText(s))}</div></td>
     <td>${modelTag(s.model, s.effort)}</td>
     <td style="min-width:110px">${ctxBar(s)}</td>
@@ -410,24 +423,32 @@ function barRows(items, { name, value, parts, label, color, title }) {
 function renderBreakdowns() {
   const b = STATE.breakdowns[UI.useRange];
   $("#use-note").textContent = `${b.sessions} sessions · ${b.subagents} subagent runs`;
-  $("#models").innerHTML = b.models.length ? barRows(b.models, {
-    name: (m) => `<span class="mdot" style="background:${famColor(famOf(m.model))}"></span>${esc(shortModel(m.model))}`,
-    value: (m) => m.cost,
-    parts: (m) => [[m.cost - m.sub_cost, famColor(famOf(m.model))], [m.sub_cost, `color-mix(in srgb, ${famColor(famOf(m.model))} 45%, var(--bar-bg))`]],
-    label: (m) => `<b>${fmtUsd(m.cost)}</b> · ${fmtTok(m.tokens)} tok`,
-    title: (m) => `${m.model}: ${fmtUsd(m.cost - m.sub_cost)} in main sessions, ${fmtUsd(m.sub_cost)} in subagents (lighter segment); ${m.msgs} API calls, ${fmtTok(m.out)} output tokens`,
-  }) + `<p class="fine">Darker segment: main sessions. Lighter segment: subagents.</p>` + (b.session_models.length ? `<div class="chips" style="display:flex;gap:6px;flex-wrap:wrap;font-size:12px"><span class="muted">main-loop model by session:</span>${b.session_models.map(([m, n]) => `<span class="tag"><span class="mdot" style="background:${famColor(famOf(m))}"></span>${esc(shortModel(m))} <span class="muted">${n}</span></span>`).join("")}</div>` : "") : `<div class="muted">No usage in range.</div>`;
+  // Compare like units when a range includes unpriced Codex models.
+  const byTokens = b.models.some(m => m.provider === "codex");
+  const value = m => byTokens ? m.tokens : m.cost;
+  const models = byTokens ? [...b.models].sort((a, b) => b.tokens - a.tokens) : b.models;
+  $("#models").innerHTML = models.length ? barRows(models, {
+    name: (m) => `${m.provider === "codex" ? "Codex · " : ""}<span class="mdot" style="background:${famColor(famOf(m.model))}"></span>${esc(shortModel(m.model))}`,
+    value,
+    parts: (m) => {
+      const sub = byTokens ? m.sub_tokens : m.sub_cost;
+      const color = m.provider === "codex" ? "#a77bff" : famColor(famOf(m.model));
+      return [[value(m) - sub, color], [sub, `color-mix(in srgb, ${color} 45%, var(--bar-bg))`]];
+    },
+    label: (m) => m.provider === "codex" ? `<b>${fmtTok(m.tokens)} tok</b>` : `<b>${fmtUsd(m.cost)}</b> · ${fmtTok(m.tokens)} tok`,
+    title: (m) => m.provider === "codex" ? `Codex · ${fmtTok(m.out)} output tokens · unpriced` : `${m.model}: ${fmtUsd(m.cost - m.sub_cost)} in main sessions, ${fmtUsd(m.sub_cost)} in subagents (lighter segment); ${m.msgs} API calls, ${fmtTok(m.out)} output tokens`,
+  }) + `<p class="fine">Bars show ${byTokens ? "tokens" : "Claude API estimates"}. Darker segments show main sessions and lighter segments show subagents.</p>` + (b.session_models.length ? `<div class="chips" style="display:flex;gap:6px;flex-wrap:wrap;font-size:12px"><span class="muted">main-loop model by session:</span>${b.session_models.map(([m, n]) => `<span class="tag"><span class="mdot" style="background:${famColor(famOf(m))}"></span>${esc(shortModel(m))} <span class="muted">${n}</span></span>`).join("")}</div>` : "") : `<div class="muted">No usage in range.</div>`;
   $("#agents").innerHTML = b.agents.length ? barRows(b.agents, {
-    name: (a) => esc(a.type) + (a.builtin ? ` <span class="muted">(built-in)</span>` : ""),
+    name: (a) => (a.provider === "codex" ? "Codex · " : "") + esc(a.type) + (a.builtin ? ` <span class="muted">(built-in)</span>` : ""),
     value: (a) => a.count,
     color: (a) => famColor(famOf(Object.keys(a.models)[0])),
-    label: (a) => `<b>${a.count}</b> runs · ${fmtUsd(a.cost)}`,
+    label: (a) => a.provider === "codex" ? `<b>${a.count}</b> runs · ${fmtTok(a.tokens)} tok` : `<b>${a.count}</b> runs · ${fmtUsd(a.cost)}`,
     title: (a) => `${a.type}: ${a.count} runs (${a.workflow} inside workflows), ${fmtTok(a.tokens)} tokens, models: ${Object.entries(a.models).map(([m, n]) => `${shortModel(m)}×${n}`).join(", ")}`,
   }) : `<div class="muted">No subagents in range.</div>`;
   $("#tools").innerHTML = b.tools.length ? barRows(b.tools, { name: ([k]) => esc(k), value: ([, v]) => v, label: ([, v]) => `<b>${v}</b>` }) : `<div class="muted">None.</div>`;
   $("#skills").innerHTML = b.skills.length ? barRows(b.skills, { name: ([k]) => esc(k), value: ([, v]) => v, label: ([, v]) => `<b>${v}</b>` }) : `<div class="muted">No Skill tool calls in range.</div>`;
   const assumed = STATE.pricing_assumed;
-  $("#pricing-note").innerHTML = `Dollar figures are <b>API-list-price equivalents</b> computed from token counts (cache reads at 0.1×, cache writes at 1.25× / 2× input). They show relative weight, not what your plan charges. ` +
+  $("#pricing-note").innerHTML = `Dollar figures cover Claude only and are <b>API-list-price equivalents</b> computed from token counts (cache reads at 0.1×, cache writes at 1.25× / 2× input). They show relative weight, not what your plan charges. ` +
     (assumed.length ? `No listed price for ${assumed.map(esc).join(", ")}; those use their family's current price. ` : "") +
     `Prices live in config.json.`;
 }
@@ -458,17 +479,16 @@ function closeDrawer() {
 }
 function drawerHead(s) {
   return `<h2>${esc(s.title)}</h2>
-  <div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">${statusPill(s)}${modelTag(s.model, s.effort)}
+  <div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px">${statusPill(s)}${providerTag(s)}${modelTag(s.model, s.effort)}
     <span class="tag">${esc(s.entrypoint || "")}</span>${s.permission_mode ? `<span class="tag">${esc(s.permission_mode)}</span>` : ""}
     ${s.pr ? `<a class="tag" href="${esc(s.pr.url)}" target="_blank" rel="noopener">PR #${s.pr.number}</a>` : ""}</div>
   <div class="muted" style="font-family:var(--mono);font-size:11.5px;margin-top:6px">${esc(shortPath(s.cwd))}${s.branch ? " · " + esc(s.branch) : ""} · ${esc(s.id)}</div>
-  <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">${actionButtons(s).replace(/<button class="btn" data-detail="[^"]+">Details<\/button>/, "")}
-    <button class="btn" data-copy="${esc(`cd '${s.cwd}' && claude --resume ${s.id}`)}">Copy resume cmd</button>
+  <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">${actionButtons(s, false, true)}
     ${s.project ? `<button class="btn" data-proj="${esc(s.project)}">Project →</button>` : ""}</div>
   <div class="kv">
-    <div><b>${s.ctx_tokens ? fmtTok(s.ctx_tokens) : "–"}</b><span>context (${s.ctx_pct ? s.ctx_pct.toFixed(0) + "%" : "–"} of ${fmtTok(s.ctx_window)})</span></div>
+    <div><b>${s.ctx_tokens ? fmtTok(s.ctx_tokens) : "–"}</b><span>context${s.ctx_window ? ` (${s.ctx_pct == null ? "–" : s.ctx_pct.toFixed(0) + "%"} of ${fmtTok(s.ctx_window)})` : ""}</span></div>
     <div><b>${fmtTok(s.tokens)}</b><span>tokens, main loop</span></div>
-    <div><b>${fmtUsd(s.total_cost)}</b><span>API-equiv. (${fmtUsd(s.sub_cost)} subagents)</span></div>
+    <div><b>${fmtUsd(s.total_cost)}</b><span>${s.provider === "codex" ? "Codex unpriced" : `API-equiv. (${fmtUsd(s.sub_cost)} subagents)`}</span></div>
     <div><b>${s.active_h ? fmtH(s.active_h) : "–"}</b><span>active · ${s.human_turns} prompts</span></div>
   </div>
   ${s.status_detail || s.needs_action ? `<div class="box"><span class="k">Status</span>${esc(s.status_detail || "")}${s.needs_action ? `<br><b>Needs you:</b> ${esc(s.needs_action)}` : ""}</div>` : ""}
@@ -496,7 +516,7 @@ function ctxChart(el, series, window) {
   const m = { l: 40, r: 6, t: 6, b: 18 };
   const iw = W - m.l - m.r, ih = H - m.t - m.b;
   const t0 = series[0][0], t1 = series[series.length - 1][0];
-  const max = Math.max(window || 0, ...series.map((p) => p[1]));
+  const max = Math.max(window || 1, ...series.map((p) => p[1]));
   // x by index (sessions span days with long idle gaps; index keeps turns readable)
   const x = (i) => m.l + (i / (series.length - 1)) * iw;
   const y = (v) => m.t + ih - (v / max) * ih;
